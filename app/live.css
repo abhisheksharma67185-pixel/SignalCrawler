@@ -17,3 +17,49 @@
   content: "FAILED";
   font-size: 8px;
 }
+
+.technology-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  margin-bottom: 18px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: white;
+}
+
+.technology-metrics > div {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+  padding: 16px 18px;
+  border-right: 1px solid var(--line);
+}
+
+.technology-metrics > div:last-child { border-right: 0; }
+.technology-metrics span { display: grid; width: 31px; height: 31px; flex: 0 0 31px; place-items: center; border-radius: 6px; background: var(--mint-soft); color: #147458; }
+.technology-metrics p { margin: 0; color: var(--muted); font-size: 9px; }
+.technology-metrics strong { display: block; margin-top: 4px; color: var(--ink); font-size: 17px; }
+.technology-panel { overflow-x: auto; }
+.technology-head,
+.technology-row { display: grid; grid-template-columns: minmax(150px, 1fr) 100px 150px 90px minmax(220px, 1.4fr) 36px; align-items: center; gap: 14px; min-width: 880px; padding: 0 16px; }
+.technology-head { height: 38px; border-bottom: 1px solid var(--line); background: #f5f7f4; color: #747b76; font-size: 8px; font-weight: 700; text-transform: uppercase; }
+.technology-row { min-height: 65px; border-bottom: 1px solid #ecefec; color: #6f7771; font-size: 9px; }
+.technology-row:last-child { border-bottom: 0; }
+.technology-name { display: flex; align-items: center; gap: 9px; color: var(--ink); }
+.technology-name i { width: 28px; height: 28px; border-radius: 6px; }
+.technology-name strong { font-size: 11px; }
+.confidence-cell { display: flex; align-items: center; gap: 8px; }
+.confidence-cell > div { width: 84px; height: 5px; overflow: hidden; border-radius: 4px; background: #e9ece9; }
+.confidence-cell i { display: block; height: 100%; border-radius: 4px; background: var(--mint); }
+.technology-domains { display: flex; gap: 5px; overflow: hidden; }
+.technology-domains button { max-width: 110px; overflow: hidden; padding: 4px 7px; border: 1px solid var(--line); border-radius: 5px; background: #fafbfa; font-size: 8px; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.technology-note { display: flex; align-items: center; gap: 7px; margin-top: 13px; color: #7b837d; font-size: 9px; }
+
+@media (max-width: 760px) {
+  .technology-metrics { grid-template-columns: 1fr 1fr; }
+  .technology-metrics > div:nth-child(2) { border-right: 0; }
+  .technology-metrics > div:nth-child(-n+2) { border-bottom: 1px solid var(--line); }
+  .technology-metrics > div { padding: 13px; }
+}

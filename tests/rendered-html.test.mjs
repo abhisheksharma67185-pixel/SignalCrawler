@@ -27,6 +27,9 @@ test("ships interactive intelligence and operations views", async () => {
 
   assert.match(page, /Detection evidence/);
   assert.match(page, /Classified failures/);
+  assert.match(page, /Technology inventory/);
+  assert.match(page, /view === "technologies"/);
+  assert.match(page, /onSelect\(row\.technology\)/);
   assert.match(page, /setShowSubmit\(true\)/);
   assert.match(page, /setSelected/);
   assert.match(layout, /SignalCrawler — Web Intelligence Operations/);

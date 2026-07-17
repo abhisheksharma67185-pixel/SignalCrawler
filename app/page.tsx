@@ -37,7 +37,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
-type View = "overview" | "explorer" | "operations";
+type View = "overview" | "explorer" | "technologies" | "operations";
 
 type Domain = {
   id: string;
@@ -134,7 +134,7 @@ export default function Home() {
     const matchesQuery = domain.name.includes(query.toLowerCase()) || domain.title.toLowerCase().includes(query.toLowerCase());
     const matchesTech = techFilter === "All technologies" || domain.technologies.includes(techFilter);
     return matchesQuery && matchesTech;
-  }), [query, techFilter]);
+  }), [domains, query, techFilter]);
 
   async function submitJob(values: string[]) {
     setCrawling(true);
@@ -166,7 +166,7 @@ export default function Home() {
           <p className="nav-label">Workspace</p>
           <button className={view === "overview" ? "active" : ""} onClick={() => { setView("overview"); setMobileNav(false); }}><Gauge size={18} />Overview</button>
           <button className={view === "explorer" ? "active" : ""} onClick={() => { setView("explorer"); setMobileNav(false); }}><Globe2 size={18} />Domain explorer</button>
-          <button onClick={() => { setView("explorer"); setMobileNav(false); }}><Sparkles size={18} />Technologies<span className="nav-count">{stats.detections}</span></button>
+          <button className={view === "technologies" ? "active" : ""} onClick={() => { setView("technologies"); setMobileNav(false); }}><Sparkles size={18} />Technologies<span className="nav-count">{stats.detections}</span></button>
           <button onClick={() => { setView("overview"); setMobileNav(false); }}><History size={18} />Change feed<span className="live-dot" /></button>
           <p className="nav-label second">System</p>
           <button className={view === "operations" ? "active" : ""} onClick={() => { setView("operations"); setMobileNav(false); }}><Activity size={18} />Operations</button>
@@ -192,7 +192,8 @@ export default function Home() {
         </header>
 
         {view === "overview" && <Overview domains={domains} stats={stats} loading={loading} onExplore={() => setView("explorer")} onDomain={setSelected} />}
-        {view === "explorer" && <Explorer filtered={filtered} query={query} setQuery={setQuery} techFilter={techFilter} setTechFilter={setTechFilter} onDomain={setSelected} />}
+        {view === "explorer" && <Explorer filtered={filtered} domains={domains} query={query} setQuery={setQuery} techFilter={techFilter} setTechFilter={setTechFilter} onDomain={setSelected} />}
+        {view === "technologies" && <Technologies domains={domains} onSelect={(technology) => { setTechFilter(technology); setView("explorer"); }} onDomain={setSelected} />}
         {view === "operations" && <Operations domains={domains} stats={stats} />}
       </main>
 
@@ -273,13 +274,49 @@ function Overview({ domains, stats, loading, onExplore, onDomain }: { domains: D
   );
 }
 
-function Explorer({ filtered, query, setQuery, techFilter, setTechFilter, onDomain }: { filtered: Domain[]; query: string; setQuery: (s: string) => void; techFilter: string; setTechFilter: (s: string) => void; onDomain: (d: Domain) => void }) {
+function Technologies({ domains, onSelect, onDomain }: { domains: Domain[]; onSelect: (technology: string) => void; onDomain: (domain: Domain) => void }) {
+  const inventory = new Map<string, { technology: string; confidence: number; evidence: number; domains: Domain[] }>();
+  for (const domain of domains) for (const detection of domain.detections) {
+    const current = inventory.get(detection.technology) ?? { technology: detection.technology, confidence: 0, evidence: 0, domains: [] };
+    current.confidence += detection.confidence;
+    current.evidence += detection.evidence.length;
+    current.domains.push(domain);
+    inventory.set(detection.technology, current);
+  }
+  const rows = [...inventory.values()].sort((a, b) => b.domains.length - a.domains.length || a.technology.localeCompare(b.technology));
+  const evidenceTotal = rows.reduce((sum, row) => sum + row.evidence, 0);
+  const averageConfidence = rows.length ? Math.round(rows.reduce((sum, row) => sum + row.confidence / row.domains.length, 0) / rows.length * 100) : 0;
+
+  return (
+    <div className="page-content">
+      <section className="page-heading"><div><p className="eyebrow">Explainable detection</p><h1>Technology inventory</h1><p>Every technology below comes from persisted evidence collected during real crawls.</p></div><button className="secondary-button" onClick={() => onSelect("All technologies")}><Globe2 size={16} />View all domains</button></section>
+      <section className="technology-metrics">
+        <div><span><Sparkles size={16} /></span><p>Technologies<strong>{rows.length}</strong></p></div>
+        <div><span><Globe2 size={16} /></span><p>Domains with signals<strong>{domains.filter(domain => domain.detections.length).length}</strong></p></div>
+        <div><span><FileSearch size={16} /></span><p>Evidence records<strong>{evidenceTotal}</strong></p></div>
+        <div><span><ShieldCheck size={16} /></span><p>Average confidence<strong>{averageConfidence}%</strong></p></div>
+      </section>
+      <section className="panel technology-panel">
+        <div className="technology-head"><span>Technology</span><span>Detected on</span><span>Avg. confidence</span><span>Evidence</span><span>Domains</span><span /></div>
+        {rows.map(row => {
+          const confidence = Math.round(row.confidence / row.domains.length * 100);
+          return <div className="technology-row" key={row.technology}><span className="technology-name"><i style={{ background: technologyColor[row.technology] || "#64748b" }} /><strong>{row.technology}</strong></span><span><b>{row.domains.length}</b> domain{row.domains.length === 1 ? "" : "s"}</span><span className="confidence-cell"><div><i style={{ width: `${confidence}%` }} /></div><b>{confidence}%</b></span><span><b>{row.evidence}</b> signal{row.evidence === 1 ? "" : "s"}</span><span className="technology-domains">{row.domains.slice(0, 3).map(domain => <button key={domain.id} onClick={() => onDomain(domain)}>{domain.name}</button>)}</span><span><button className="icon-button" aria-label={`View ${row.technology} domains`} onClick={() => onSelect(row.technology)}><ChevronRight size={16} /></button></span></div>;
+        })}
+        {!rows.length && <div className="empty-state"><Sparkles size={28} /><h3>No technologies detected yet</h3><p>Run a crawl to build the live technology inventory.</p></div>}
+      </section>
+      <div className="technology-note"><Database size={15} /><span>Counts are calculated from current detection rows. Historical detections remain stored for change analysis.</span></div>
+    </div>
+  );
+}
+
+function Explorer({ filtered, domains, query, setQuery, techFilter, setTechFilter, onDomain }: { filtered: Domain[]; domains: Domain[]; query: string; setQuery: (s: string) => void; techFilter: string; setTechFilter: (s: string) => void; onDomain: (d: Domain) => void }) {
+  const availableTechnologies = [...new Set(domains.flatMap(domain => domain.technologies))].sort();
   return (
     <div className="page-content">
       <section className="page-heading"><div><p className="eyebrow">Searchable intelligence</p><h1>Domain explorer</h1><p>Filter your persisted crawl dataset by stack, response state, and detected changes.</p></div><button className="secondary-button" onClick={() => downloadResults(filtered)}><Upload size={16} />Export results</button></section>
       <section className="query-builder">
         <div className="query-search"><Search size={17} /><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search hostname or company title" /></div>
-        <select aria-label="Technology filter" value={techFilter} onChange={(e) => setTechFilter(e.target.value)}><option>All technologies</option><option>Next.js</option><option>React</option><option>Cloudflare</option><option>Stripe</option><option>HubSpot</option></select>
+        <select aria-label="Technology filter" value={techFilter} onChange={(e) => setTechFilter(e.target.value)}><option>All technologies</option>{availableTechnologies.map(technology => <option key={technology}>{technology}</option>)}</select>
         <button><Filter size={16} />More filters<span>3</span></button>
         <div className="saved-query"><Zap size={15} />Live database query</div>
       </section>
