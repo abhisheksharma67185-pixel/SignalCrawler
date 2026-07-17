@@ -1,3 +1,4 @@
+from ipaddress import ip_address
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 TRACKING_PARAMETERS = {"fbclid", "gclid", "mc_cid", "mc_eid"}
@@ -11,6 +12,11 @@ def normalize_url(raw_url: str) -> str:
     parts = urlsplit(candidate)
     scheme = parts.scheme.lower()
     hostname = (parts.hostname or "").lower().rstrip(".")
+    if scheme not in {"http", "https"}:
+        raise ValueError("Only HTTP and HTTPS URLs are allowed")
+    if not hostname or parts.username or parts.password:
+        raise ValueError("A public hostname without credentials is required")
+    validate_public_hostname(hostname)
     port = parts.port
     if port and not ((scheme == "http" and port == 80) or (scheme == "https" and port == 443)):
         hostname = f"{hostname}:{port}"
@@ -26,3 +32,13 @@ def normalize_url(raw_url: str) -> str:
     )
     return urlunsplit((scheme, hostname, path, urlencode(query), ""))
 
+
+def validate_public_hostname(hostname: str) -> None:
+    if hostname == "localhost" or hostname.endswith((".localhost", ".local", ".internal")):
+        raise ValueError("Private network targets are not allowed")
+    try:
+        address = ip_address(hostname)
+    except ValueError:
+        return
+    if not address.is_global:
+        raise ValueError("Private network targets are not allowed")

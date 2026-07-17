@@ -8,8 +8,8 @@ This repository contains a deployed, end-to-end crawler dashboard plus the Pytho
 
 ```text
 React dashboard -> Hosted crawl API -> D1 (live demo system of record)
-                -> FastAPI -> PostgreSQL (local production architecture)
-                           -> Redis (planned queue + in-flight dedupe)
+                -> FastAPI -> PostgreSQL (authoritative jobs and leases)
+                           -> Redis priority and delayed queues
                                       |
                                Crawl scheduler
                                       |
@@ -17,7 +17,7 @@ React dashboard -> Hosted crawl API -> D1 (live demo system of record)
                                       |
                        Parser -> detector -> ETL -> changes
                                       |
-                         compressed raw snapshot storage
+                         compressed snapshot volume
 ```
 
 The crawler starts with normal HTTP requests. Browser automation belongs behind a measured fallback policy for pages that produce insufficient HTML, not in the default path.
@@ -73,10 +73,11 @@ npm install
 npm run dev
 ```
 
-API, PostgreSQL, and Redis:
+Distributed API, PostgreSQL, Redis, migration runner, scheduler, and worker:
 
 ```bash
-docker compose up
+docker compose up -d --build
+docker compose up -d --scale worker=3
 ```
 
 The dashboard runs on `http://localhost:3000` and the API documentation on `http://localhost:8000/docs`.
@@ -94,7 +95,9 @@ The hosted version is now a real vertical slice. Submitting up to 20 public doma
 
 The interface includes timestamp-backed overview ranges, keyboard search, live notifications, response/change/latency filters, table and signal views, real pagination, JSON export, crawl-attempt inspection, worker activity, browser-local preferences, and an owner profile. JavaScript contract tests cover URL normalization, private-target rejection, priority policy, rate-limit wiring, and the product surface; the Python detector and URL suites remain available under `services/api/tests`.
 
-The hosted deployment uses D1 because that is the deployment platform's managed relational store. The repository retains the normalized PostgreSQL schema, FastAPI crawler, and Redis-oriented local architecture for the intended production system. The hosted slice executes jobs within one request rather than through durable distributed workers. Full raw bodies are not retained online; a SHA-256 hash, byte count, content type, and bounded 12 KB excerpt are stored. Durable queue claims, compressed object storage, DNS/hosting enrichment, PostgreSQL dashboard wiring, scheduled recrawls, and load-test infrastructure remain future work.
+The hosted deployment uses D1 because that is the deployment platform's managed relational store. The hosted slice still executes jobs within one request and retains only a SHA-256 hash, byte count, content type, and bounded 12 KB excerpt.
+
+The repository's Docker stack now provides the separate production path: transactional API enqueueing, idempotency keys, priority and delayed Redis queues, PostgreSQL `SKIP LOCKED` claims, worker leases, expired-lease recovery, retry rows with capped exponential backoff, scheduler recovery, compressed snapshot storage, current-stack replacement, change events, and worker heartbeats. It has been exercised end to end with the API, scheduler, worker, Redis, and PostgreSQL running as separate containers. Managed deployment, DNS/hosting enrichment, PostgreSQL dashboard wiring, and load-test infrastructure remain future work. See [`docs/worker-infrastructure.md`](docs/worker-infrastructure.md) for operation and failure semantics.
 
 No Rust component is included yet. The correct next step is to profile representative crawl replays, establish a reproducible baseline, and move only a demonstrated bottleneck such as signal matching or HTML extraction. Benchmark numbers will be published only after the benchmark harness exists.
 

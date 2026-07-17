@@ -16,7 +16,11 @@ dependencies = [
 [project.optional-dependencies]
 test = ["pytest==8.4.1", "pytest-asyncio==1.0.0"]
 
+[project.scripts]
+signalcrawler-api = "signalcrawler.main:app"
+signalcrawler-worker = "signalcrawler.worker:main"
+signalcrawler-scheduler = "signalcrawler.scheduler:main"
+signalcrawler-migrate = "signalcrawler.migrate:main"
+
 [tool.pytest.ini_options]
 pythonpath = ["."]
-asyncio_mode = "auto"
-

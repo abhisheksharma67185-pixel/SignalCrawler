@@ -1,3 +1,16 @@
+x-api: &api
+  image: signalcrawler-api:local
+  build:
+    context: .
+    dockerfile: services/api/Dockerfile
+  working_dir: /app
+  volumes:
+    - snapshots:/data/snapshots
+  environment:
+    SIGNALCRAWLER_DATABASE_URL: postgresql+asyncpg://signalcrawler:signalcrawler@postgres:5432/signalcrawler
+    SIGNALCRAWLER_REDIS_URL: redis://redis:6379/0
+    SIGNALCRAWLER_SNAPSHOT_DIRECTORY: /data/snapshots
+
 services:
   postgres:
     image: postgres:17-alpine
@@ -5,10 +18,7 @@ services:
       POSTGRES_DB: signalcrawler
       POSTGRES_USER: signalcrawler
       POSTGRES_PASSWORD: signalcrawler
-    ports: ["5432:5432"]
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-      - ./migrations:/docker-entrypoint-initdb.d:ro
+    volumes: [postgres_data:/var/lib/postgresql/data]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U signalcrawler"]
       interval: 5s
@@ -18,23 +28,50 @@ services:
   redis:
     image: redis:7.4-alpine
     command: redis-server --appendonly yes
-    ports: ["6379:6379"]
+    volumes: [redis_data:/data]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
       retries: 10
 
-  api:
-    image: python:3.12-slim
-    working_dir: /app
-    volumes: ["./services/api:/app"]
-    command: sh -c "pip install -e . && uvicorn signalcrawler.main:app --host 0.0.0.0 --port 8000 --reload"
-    ports: ["8000:8000"]
+  migrate:
+    <<: *api
+    command: python -m signalcrawler.migrate
+    restart: "no"
     depends_on:
       postgres: { condition: service_healthy }
+
+  api:
+    <<: *api
+    command: uvicorn signalcrawler.main:app --host 0.0.0.0 --port 8000
+    ports: ["${SIGNALCRAWLER_API_PORT:-8000}:8000"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  worker:
+    <<: *api
+    command: python -m signalcrawler.worker
+    stop_grace_period: 2m
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  scheduler:
+    <<: *api
+    command: python -m signalcrawler.scheduler
+    stop_grace_period: 30s
+    depends_on:
+      migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
 
 volumes:
   postgres_data:
-
+  redis_data:
+  snapshots:

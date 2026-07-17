@@ -1,15 +1,19 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Annotated
-from uuid import UUID, uuid4
 
-from fastapi import FastAPI, Query, status
+from fastapi import FastAPI, Header, HTTPException, Query, Request, status
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import text
 
+from .config import get_settings
+from .database import create_engine, create_session_factory
+from .queue import create_queue
+from .repository import Repository
 from .urls import normalize_url
-
-app = FastAPI(title="SignalCrawler API", version="0.1.0")
 
 
 class CrawlRequest(BaseModel):
@@ -24,41 +28,105 @@ class CrawlRequest(BaseModel):
 
 
 class CrawlJob(BaseModel):
-    id: UUID
+    id: str
     status: str
     accepted_domains: int
     priority: int
     created_at: datetime
+    deduplicated: bool
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    settings = get_settings()
+    engine = create_engine(settings)
+    app.state.engine = engine
+    app.state.repository = Repository(create_session_factory(engine), settings.recrawl_interval_hours)
+    app.state.queue = create_queue(settings)
+    try:
+        yield
+    finally:
+        await app.state.queue.close()
+        await engine.dispose()
+
+
+app = FastAPI(title="SignalCrawler API", version="0.2.0", lifespan=lifespan)
 
 
 @app.get("/health")
-async def health() -> dict[str, str]:
+async def health(request: Request) -> dict[str, str]:
+    async with request.app.state.repository.sessions() as session:
+        await session.execute(text("SELECT 1"))
+    await request.app.state.queue.redis.ping()
     return {"status": "ok", "timestamp": datetime.now(UTC).isoformat()}
 
 
-@app.get("/metrics", response_class=None)
-async def metrics() -> str:
-    return "signalcrawler_api_up 1\nsignalcrawler_jobs_accepted_total 0\n"
+@app.get("/metrics", response_class=PlainTextResponse)
+async def metrics(request: Request) -> str:
+    counts = await request.app.state.repository.job_counts()
+    lines = ["signalcrawler_api_up 1"]
+    lines.extend(f'signalcrawler_jobs{{status="{name}"}} {count}' for name, count in sorted(counts.items()))
+    return "\n".join(lines) + "\n"
 
 
 @app.post("/v1/crawl-jobs", response_model=CrawlJob, status_code=status.HTTP_202_ACCEPTED)
-async def create_crawl_job(request: CrawlRequest) -> CrawlJob:
-    # The production adapter inserts domains transactionally, then publishes only
-    # the committed job ID to Redis. That keeps queue state reconstructable.
-    return CrawlJob(
-        id=uuid4(),
-        status="queued",
-        accepted_domains=len(request.domains),
-        priority=request.priority,
-        created_at=datetime.now(UTC),
-    )
+async def create_crawl_job(
+    payload: CrawlRequest,
+    request: Request,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+) -> CrawlJob:
+    try:
+        job, created = await request.app.state.repository.create_job(payload.domains, payload.priority, payload.respect_robots, idempotency_key)
+        if created:
+            await request.app.state.queue.enqueue(str(job.id), job.priority)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return CrawlJob(id=str(job.id), status=job.status, accepted_domains=job.requested_count, priority=job.priority, created_at=job.created_at, deduplicated=not created)
+
+
+@app.get("/v1/crawl-jobs/{job_id}")
+async def get_crawl_job(job_id: str, request: Request) -> dict[str, object]:
+    async with request.app.state.repository.sessions() as session:
+        job = (await session.execute(text("""
+            SELECT job.id::text, job.status::text, job.priority, job.created_at, job.started_at, job.finished_at,
+                   count(attempt.id) AS attempts,
+                   count(*) FILTER (WHERE attempt.status = 'succeeded') AS succeeded,
+                   count(*) FILTER (WHERE attempt.status = 'failed') AS failed,
+                   count(*) FILTER (WHERE attempt.status IN ('queued', 'running')) AS pending
+            FROM crawl_jobs AS job
+            LEFT JOIN crawl_attempts AS attempt ON attempt.job_id = job.id
+            WHERE job.id = CAST(:job_id AS uuid)
+            GROUP BY job.id
+        """), {"job_id": job_id})).mappings().first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Crawl job not found")
+    return dict(job)
 
 
 @app.get("/v1/domains")
 async def list_domains(
+    request: Request,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
-    cursor: str | None = None,
+    cursor: int | None = None,
     technology: str | None = None,
 ) -> dict[str, object]:
-    return {"items": [], "next_cursor": None, "limit": limit, "filters": {"technology": technology, "cursor": cursor}}
-
+    clauses = ["domain.id > :cursor"] if cursor else ["true"]
+    parameters: dict[str, object] = {"cursor": cursor or 0, "limit": limit + 1}
+    if technology:
+        clauses.append("EXISTS (SELECT 1 FROM technology_detections detection JOIN technologies tech ON tech.id = detection.technology_id WHERE detection.domain_id = domain.id AND detection.is_current AND tech.name = :technology)")
+        parameters["technology"] = technology
+    async with request.app.state.repository.sessions() as session:
+        rows = (await session.execute(text(f"""
+            SELECT domain.id, domain.hostname, domain.status, domain.last_crawled_at, domain.next_crawl_at,
+                   COALESCE(array_agg(DISTINCT tech.name) FILTER (WHERE detection.is_current), '{{}}') AS technologies
+            FROM domains AS domain
+            LEFT JOIN technology_detections AS detection ON detection.domain_id = domain.id AND detection.is_current
+            LEFT JOIN technologies AS tech ON tech.id = detection.technology_id
+            WHERE {' AND '.join(clauses)}
+            GROUP BY domain.id
+            ORDER BY domain.id
+            LIMIT :limit
+        """), parameters)).mappings().all()
+    has_more = len(rows) > limit
+    items = [dict(row) for row in rows[:limit]]
+    return {"items": items, "next_cursor": items[-1]["id"] if has_more and items else None}

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
+import socket
 from dataclasses import dataclass
 from urllib.robotparser import RobotFileParser
 
@@ -34,6 +36,7 @@ class AsyncCrawler:
     async def crawl(self, raw_url: str, check_robots: bool = True) -> CrawledPage:
         url = normalize_url(raw_url)
         host = httpx.URL(url).host
+        await self._ensure_public_resolution(host)
         domain_limit = self._domain_limits.setdefault(
             host, asyncio.Semaphore(self.config.per_domain_concurrency)
         )
@@ -73,6 +76,15 @@ class AsyncCrawler:
                 except httpx.ConnectError as exc:
                     raise CrawlFailure(ErrorType.DNS_ERROR, str(exc)) from exc
 
+    async def _ensure_public_resolution(self, host: str) -> None:
+        try:
+            records = await asyncio.get_running_loop().getaddrinfo(host, None, type=socket.SOCK_STREAM)
+        except socket.gaierror as exc:
+            raise CrawlFailure(ErrorType.DNS_ERROR, str(exc)) from exc
+        addresses = {record[4][0] for record in records}
+        if not addresses or any(not ipaddress.ip_address(address).is_global for address in addresses):
+            raise CrawlFailure(ErrorType.DNS_ERROR, "Hostname resolves to a non-public address")
+
     async def _allowed_by_robots(self, client: httpx.AsyncClient, url: str) -> bool:
         parsed = httpx.URL(url)
         robots_url = f"{parsed.scheme}://{parsed.host}/robots.txt"
@@ -86,4 +98,3 @@ class AsyncCrawler:
         parser.set_url(robots_url)
         parser.parse(response.text.splitlines())
         return parser.can_fetch(self.config.user_agent, url)
-
