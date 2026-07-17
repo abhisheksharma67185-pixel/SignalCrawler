@@ -44,8 +44,27 @@ test("ships interactive intelligence and operations views", async () => {
   assert.match(page, /view === "profile"/);
   assert.match(page, /signalcrawler-preferences/);
   assert.match(page, /Save profile/);
+  assert.match(page, /notificationsOpen/);
+  assert.match(page, /event\.metaKey \|\| event\.ctrlKey/);
+  assert.match(page, /advanced-filters/);
+  assert.match(page, /displayMode === "signals"/);
+  assert.match(page, /rangeHours === 720/);
+  assert.match(page, /priority/);
   assert.match(page, /setShowSubmit\(true\)/);
   assert.match(page, /setSelected/);
   assert.match(layout, /SignalCrawler — Web Intelligence Operations/);
   assert.doesNotMatch(packageJson, /react-loading-skeleton/);
+});
+
+test("protects crawl submissions with durable limits", async () => {
+  const [route, schema, db] = await Promise.all([
+    readFile(new URL("../app/api/crawl/route.ts", import.meta.url), "utf8"),
+    readFile(new URL("../db/schema.ts", import.meta.url), "utf8"),
+    readFile(new URL("../db/index.ts", import.meta.url), "utf8"),
+  ]);
+  assert.match(route, /enforceRateLimit/);
+  assert.match(route, /priorityConcurrency/);
+  assert.match(route, /status: 429/);
+  assert.match(schema, /crawl_rate_limits/);
+  assert.match(db, /CREATE TABLE IF NOT EXISTS crawl_rate_limits/);
 });

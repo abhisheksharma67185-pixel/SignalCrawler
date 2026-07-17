@@ -11,6 +11,13 @@ export const crawlJobs = sqliteTable("crawl_jobs", {
   finishedAt: text("finished_at"),
 });
 
+export const crawlRateLimits = sqliteTable("crawl_rate_limits", {
+  key: text("key").primaryKey(),
+  windowStart: text("window_start").notNull(),
+  requestCount: integer("request_count").notNull().default(0),
+  updatedAt: text("updated_at").notNull(),
+});
+
 export const domains = sqliteTable("domains", {
   id: text("id").primaryKey(),
   hostname: text("hostname").notNull(),
@@ -88,4 +95,3 @@ export const domainChanges = sqliteTable("domain_changes", {
   index("changes_domain_time_idx").on(table.domainId, table.detectedAt),
   index("changes_type_time_idx").on(table.eventType, table.detectedAt),
 ]);
-

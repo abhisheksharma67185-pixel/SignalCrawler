@@ -8,7 +8,6 @@ import {
   Bot,
   Boxes,
   Check,
-  ChevronDown,
   ChevronRight,
   CircleAlert,
   Clock3,
@@ -19,7 +18,6 @@ import {
   Gauge,
   Globe2,
   History,
-  Layers3,
   Menu,
   MoreHorizontal,
   Network,
@@ -36,7 +34,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 type View = "overview" | "explorer" | "technologies" | "changes" | "operations" | "attempts" | "workers" | "settings" | "profile";
 
@@ -123,6 +121,8 @@ export default function Home() {
   const [attempts, setAttempts] = useState<CrawlAttempt[]>([]);
   const [preferences, setPreferences] = useState<Preferences>({ autoRefresh: false, compactRows: false, defaultView: "overview" });
   const [profileName, setProfileName] = useState("Abhishek Sharma");
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const searchRef = useRef<HTMLInputElement>(null);
 
   async function refreshData() {
     try {
@@ -139,17 +139,20 @@ export default function Home() {
   }
 
   useEffect(() => {
-    void refreshData();
-    try {
-      const savedPreferences = window.localStorage.getItem("signalcrawler-preferences");
-      const savedProfile = window.localStorage.getItem("signalcrawler-profile-name");
-      if (savedPreferences) {
-        const parsed = JSON.parse(savedPreferences) as Preferences;
-        setPreferences(parsed);
-        setView(parsed.defaultView);
-      }
-      if (savedProfile) setProfileName(savedProfile);
-    } catch { /* Ignore invalid browser-local preferences. */ }
+    const timeout = window.setTimeout(() => {
+      void refreshData();
+      try {
+        const savedPreferences = window.localStorage.getItem("signalcrawler-preferences");
+        const savedProfile = window.localStorage.getItem("signalcrawler-profile-name");
+        if (savedPreferences) {
+          const parsed = JSON.parse(savedPreferences) as Preferences;
+          setPreferences(parsed);
+          setView(parsed.defaultView);
+        }
+        if (savedProfile) setProfileName(savedProfile);
+      } catch { /* Ignore invalid browser-local preferences. */ }
+    }, 0);
+    return () => window.clearTimeout(timeout);
   }, []);
 
   useEffect(() => {
@@ -157,6 +160,18 @@ export default function Home() {
     const interval = window.setInterval(() => void refreshData(), 30_000);
     return () => window.clearInterval(interval);
   }, [preferences.autoRefresh]);
+
+  useEffect(() => {
+    const handleShortcut = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        searchRef.current?.focus();
+      }
+      if (event.key === "Escape") setNotificationsOpen(false);
+    };
+    window.addEventListener("keydown", handleShortcut);
+    return () => window.removeEventListener("keydown", handleShortcut);
+  }, []);
 
   function updatePreferences(next: Preferences) {
     setPreferences(next);
@@ -182,11 +197,11 @@ export default function Home() {
     return matchesQuery && matchesTech;
   }), [domains, query, techFilter]);
 
-  async function submitJob(values: string[]) {
+  async function submitJob(values: string[], priority: "low" | "normal" | "high" = "normal") {
     setCrawling(true);
     setToast(`Crawling ${values.length} domain${values.length === 1 ? "" : "s"}…`);
     try {
-      const response = await fetch("/api/crawl", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ domains: values }) });
+      const response = await fetch("/api/crawl", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ domains: values, priority }) });
       const result = await response.json() as { completed?: number; failed?: number; error?: string };
       if (!response.ok) throw new Error(result.error || "Crawl job failed");
       setShowSubmit(false);
@@ -229,15 +244,15 @@ export default function Home() {
       <main>
         <header className="topbar">
           <button className="mobile-menu" aria-label="Open navigation" onClick={() => setMobileNav(true)}><Menu size={20} /></button>
-          <div className="global-search"><Search size={17} /><input aria-label="Search domains" placeholder="Search domains, technologies, or changes" onChange={(e) => { setQuery(e.target.value); if (e.target.value) setView("explorer"); }} /><kbd>⌘ K</kbd></div>
+          <div className="global-search"><Search size={17} /><input ref={searchRef} value={query} aria-label="Search domains" placeholder="Search domains, technologies, or changes" onChange={(e) => { setQuery(e.target.value); if (e.target.value) setView("explorer"); }} /><kbd>⌘ K</kbd></div>
           <div className="topbar-actions">
-            <button className="icon-button" aria-label="Notifications"><Bell size={18} /><span className="notification-dot" /></button>
+            <button className="icon-button" aria-label="Notifications" aria-expanded={notificationsOpen} onClick={() => setNotificationsOpen(open => !open)}><Bell size={18} />{(changeEvents.length > 0 || stats.failed > 0) && <span className="notification-dot" />}</button>
             <button className="secondary-button" onClick={() => void refreshData()}><RefreshCw size={16} />Refresh</button>
             <button className="primary-button" onClick={() => setShowSubmit(true)}><Plus size={17} />New crawl</button>
           </div>
         </header>
 
-        {view === "overview" && <Overview domains={domains} stats={stats} loading={loading} onExplore={() => setView("explorer")} onDomain={setSelected} />}
+        {view === "overview" && <Overview domains={domains} stats={stats} attempts={attempts} changes={changeEvents} loading={loading} onExplore={() => setView("explorer")} onOperations={() => setView("operations")} onAttempts={() => setView("attempts")} onDomain={setSelected} />}
         {view === "explorer" && <Explorer filtered={filtered} domains={domains} query={query} setQuery={setQuery} techFilter={techFilter} setTechFilter={setTechFilter} onDomain={setSelected} />}
         {view === "technologies" && <Technologies domains={domains} onSelect={(technology) => { setTechFilter(technology); setView("explorer"); }} onDomain={setSelected} />}
         {view === "changes" && <ChangeFeed changes={changeEvents} domains={domains} onDomain={setSelected} />}
@@ -250,50 +265,60 @@ export default function Home() {
 
       {selected && <DomainDrawer domain={selected} onClose={() => setSelected(null)} onRecrawl={async () => { await submitJob([selected.name]); setSelected(null); }} />}
       {showSubmit && <SubmitModal busy={crawling} onClose={() => !crawling && setShowSubmit(false)} onSubmit={submitJob} />}
+      {notificationsOpen && <NotificationsPanel changes={changeEvents} domains={domains} failed={stats.failed} onClose={() => setNotificationsOpen(false)} onChangeFeed={() => { setNotificationsOpen(false); setView("changes"); }} onDomain={(domain) => { setNotificationsOpen(false); setSelected(domain); }} />}
       {toast && <div className="toast"><span><Check size={15} /></span>{toast}</div>}
       {mobileNav && <div className="mobile-overlay" onClick={() => setMobileNav(false)} />}
     </div>
   );
 }
 
-function Overview({ domains, stats, loading, onExplore, onDomain }: { domains: Domain[]; stats: Stats; loading: boolean; onExplore: () => void; onDomain: (d: Domain) => void }) {
-  const successRate = stats.attempts ? (stats.successful / stats.attempts * 100).toFixed(1) : "0.0";
-  const successHeight = stats.attempts ? Math.max(4, stats.successful / stats.attempts * 100) : 0;
-  const failureHeight = stats.attempts ? Math.max(4, stats.failed / stats.attempts * 100) : 0;
-  const recentChanges = domains.filter(domain => domain.change && domain.change !== "Baseline crawl").slice(0, 5);
+function Overview({ domains, stats, attempts, changes, loading, onExplore, onOperations, onAttempts, onDomain }: { domains: Domain[]; stats: Stats; attempts: CrawlAttempt[]; changes: ChangeEvent[]; loading: boolean; onExplore: () => void; onOperations: () => void; onAttempts: () => void; onDomain: (d: Domain) => void }) {
+  const [rangeHours, setRangeHours] = useState(24);
+  const [rangeAnchor] = useState(() => Date.now());
+  const cutoff = rangeAnchor - rangeHours * 60 * 60 * 1000;
+  const rangeAttempts = attempts.filter(attempt => new Date(attempt.finishedAt).getTime() >= cutoff);
+  const rangeSuccessful = rangeAttempts.filter(attempt => attempt.status === "succeeded").length;
+  const rangeFailed = rangeAttempts.length - rangeSuccessful;
+  const rangeDomains = new Set(rangeAttempts.map(attempt => attempt.domainId)).size;
+  const rangeLatency = rangeAttempts.length ? Math.round(rangeAttempts.reduce((sum, attempt) => sum + attempt.durationMs, 0) / rangeAttempts.length) : 0;
+  const rangeChanges = changes.filter(change => new Date(change.detectedAt).getTime() >= cutoff);
+  const successRate = rangeAttempts.length ? (rangeSuccessful / rangeAttempts.length * 100).toFixed(1) : "0.0";
+  const successHeight = rangeAttempts.length ? Math.max(4, rangeSuccessful / rangeAttempts.length * 100) : 0;
+  const failureHeight = rangeAttempts.length ? Math.max(4, rangeFailed / rangeAttempts.length * 100) : 0;
+  const recentChanges = domains.filter(domain => domain.change && domain.change !== "Baseline crawl" && domain.lastCrawledAt && new Date(domain.lastCrawledAt).getTime() >= cutoff).slice(0, 5);
   const errors = Object.entries(domains.reduce<Record<string, number>>((acc, domain) => { if (domain.errorType) acc[domain.errorType] = (acc[domain.errorType] ?? 0) + 1; return acc; }, {}));
   return (
     <div className="page-content">
       <section className="page-heading">
         <div><p className="eyebrow">Live intelligence</p><h1>Web signal overview</h1><p>Continuous crawl and technology change telemetry across your domain universe.</p></div>
-        <div className="range-control"><button className="active">24 hours</button><button>7 days</button><button>30 days</button><button aria-label="Select date range"><ChevronDown size={15} /></button></div>
+        <div className="range-control"><button className={rangeHours === 24 ? "active" : ""} onClick={() => setRangeHours(24)}>24 hours</button><button className={rangeHours === 168 ? "active" : ""} onClick={() => setRangeHours(168)}>7 days</button><button className={rangeHours === 720 ? "active" : ""} onClick={() => setRangeHours(720)}>30 days</button></div>
       </section>
 
       <section className="metrics-grid">
-        <Metric label="Domains crawled" value={loading ? "—" : String(stats.domains)} change="persisted" />
-        <Metric label="Success rate" value={`${successRate}%`} change={`${stats.successful} successful`} />
-        <Metric label="Avg. latency" value={`${stats.averageLatencyMs}ms`} change={`${stats.attempts} attempts`} />
-        <Metric label="Detections" value={String(stats.detections)} change="current signals" accent="#147458" />
+        <Metric label="Domains crawled" value={loading ? "—" : String(rangeDomains)} change={`${rangeHours / 24} day range`} />
+        <Metric label="Success rate" value={`${successRate}%`} change={`${rangeSuccessful} successful`} />
+        <Metric label="Avg. latency" value={`${rangeLatency}ms`} change={`${rangeAttempts.length} attempts`} />
+        <Metric label="Changes" value={String(rangeChanges.length)} change="detected in range" accent="#147458" />
       </section>
 
       <section className="overview-grid">
         <div className="panel throughput-panel">
           <div className="panel-header"><div><h2>Persisted crawl outcomes</h2><p>All attempts in the live dataset</p></div><div className="legend"><span><i className="mint" />Successful</span><span><i className="coral" />Failed</span></div></div>
           <div className="chart-wrap">
-            <div className="y-axis"><span>{stats.attempts}</span><span /><span /><span /><span>0</span></div>
+            <div className="y-axis"><span>{rangeAttempts.length}</span><span /><span /><span /><span>0</span></div>
             <div className="chart-area">
               <div className="grid-lines"><i /><i /><i /><i /><i /></div>
               <div className="bar-chart">
                 <div className="bar-group" style={{ maxWidth: 90 }}><span className="bar-success" style={{ height: `${successHeight}%` }} /><span className="bar-fail" style={{ height: `${failureHeight}%` }} /></div>
               </div>
-              <div className="chart-tooltip"><strong>{stats.successful} / {stats.attempts}</strong><span>successful attempts</span></div>
+              <div className="chart-tooltip"><strong>{rangeSuccessful} / {rangeAttempts.length}</strong><span>successful attempts</span></div>
             </div>
           </div>
           <div className="x-axis"><span>First crawl</span><span>Durable history grows with each recrawl</span><span>Latest</span></div>
         </div>
 
         <div className="panel pipeline-panel">
-          <div className="panel-header"><div><h2>Pipeline health</h2><p>Current stage utilization</p></div><button className="icon-button"><MoreHorizontal size={18} /></button></div>
+          <div className="panel-header"><div><h2>Pipeline health</h2><p>Current stage utilization</p></div><button className="icon-button" aria-label="Open operations" onClick={onOperations}><ArrowUpRight size={16} /></button></div>
           <div className="pipeline-list">
             {[
               ["Submission", `${stats.attempts} persisted attempts`, stats.attempts ? 100 : 0, "#111111"],
@@ -316,7 +341,7 @@ function Overview({ domains, stats, loading, onExplore, onDomain }: { domains: D
         </div>
 
         <div className="panel errors-panel">
-          <div className="panel-header"><div><h2>Failure distribution</h2><p>Real classified crawl failures</p></div><button className="icon-button"><MoreHorizontal size={18} /></button></div>
+          <div className="panel-header"><div><h2>Failure distribution</h2><p>Real classified crawl failures</p></div><button className="icon-button" aria-label="Open crawl attempts" onClick={onAttempts}><ArrowUpRight size={16} /></button></div>
           <div className="donut-row"><div className="donut" style={{ background: `conic-gradient(#ef795f 0 ${stats.attempts ? stats.failed / stats.attempts * 100 : 0}%, #dce7e1 0)` }}><div><strong>{stats.failed}</strong><span>failures</span></div></div><div className="error-legend">{errors.map(([name, value], index) => <div key={name}><span><i style={{ background: ["#ef795f", "#e7aa35", "#7c82ee", "#55a8d8"][index % 4] }} />{name}</span><strong>{value}</strong></div>)}{!errors.length && <div><span><i style={{ background: "#45b890" }} />No failures recorded</span><strong>0</strong></div>}</div></div>
           <button className="full-button" onClick={onExplore}>Inspect failed crawls <ArrowUpRight size={15} /></button>
         </div>
@@ -400,22 +425,41 @@ function Technologies({ domains, onSelect, onDomain }: { domains: Domain[]; onSe
 
 function Explorer({ filtered, domains, query, setQuery, techFilter, setTechFilter, onDomain }: { filtered: Domain[]; domains: Domain[]; query: string; setQuery: (s: string) => void; techFilter: string; setTechFilter: (s: string) => void; onDomain: (d: Domain) => void }) {
   const availableTechnologies = [...new Set(domains.flatMap(domain => domain.technologies))].sort();
+  const [showFilters, setShowFilters] = useState(false);
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [changeFilter, setChangeFilter] = useState("all");
+  const [latencyFilter, setLatencyFilter] = useState("all");
+  const [displayMode, setDisplayMode] = useState<"table" | "signals">("table");
+  const [page, setPage] = useState(1);
+  const pageSize = 8;
+  const finalFiltered = filtered.filter(domain => {
+    const statusMatches = statusFilter === "all" || (statusFilter === "success" ? domain.status >= 200 && domain.status < 400 : Boolean(domain.errorType) || domain.status >= 400 || domain.status === 0);
+    const changeMatches = changeFilter === "all" || (changeFilter === "changed" ? domain.change !== "Baseline crawl" : domain.change === "Baseline crawl");
+    const latencyMatches = latencyFilter === "all" || (latencyFilter === "fast" ? domain.latency < 500 : latencyFilter === "medium" ? domain.latency >= 500 && domain.latency < 1500 : domain.latency >= 1500);
+    return statusMatches && changeMatches && latencyMatches;
+  });
+  const pageCount = Math.max(1, Math.ceil(finalFiltered.length / pageSize));
+  const safePage = Math.min(page, pageCount);
+  const pageRows = finalFiltered.slice((safePage - 1) * pageSize, safePage * pageSize);
+  const activeFilterCount = [statusFilter, changeFilter, latencyFilter].filter(value => value !== "all").length;
+
   return (
     <div className="page-content">
-      <section className="page-heading"><div><p className="eyebrow">Searchable intelligence</p><h1>Domain explorer</h1><p>Filter your persisted crawl dataset by stack, response state, and detected changes.</p></div><button className="secondary-button" onClick={() => downloadResults(filtered)}><Upload size={16} />Export results</button></section>
+      <section className="page-heading"><div><p className="eyebrow">Searchable intelligence</p><h1>Domain explorer</h1><p>Filter your persisted crawl dataset by stack, response state, and detected changes.</p></div><button className="secondary-button" onClick={() => downloadResults(finalFiltered)}><Upload size={16} />Export results</button></section>
       <section className="query-builder">
-        <div className="query-search"><Search size={17} /><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search hostname or company title" /></div>
-        <select aria-label="Technology filter" value={techFilter} onChange={(e) => setTechFilter(e.target.value)}><option>All technologies</option>{availableTechnologies.map(technology => <option key={technology}>{technology}</option>)}</select>
-        <button><Filter size={16} />More filters<span>3</span></button>
+        <div className="query-search"><Search size={17} /><input value={query} onChange={(e) => { setQuery(e.target.value); setPage(1); }} placeholder="Search hostname or company title" /></div>
+        <select aria-label="Technology filter" value={techFilter} onChange={(e) => { setTechFilter(e.target.value); setPage(1); }}><option>All technologies</option>{availableTechnologies.map(technology => <option key={technology}>{technology}</option>)}</select>
+        <button className={showFilters ? "active" : ""} onClick={() => setShowFilters(open => !open)}><Filter size={16} />More filters{activeFilterCount > 0 && <span>{activeFilterCount}</span>}</button>
         <div className="saved-query"><Zap size={15} />Live database query</div>
       </section>
-      <div className="results-summary"><strong>{filtered.length.toLocaleString()} persisted results</strong><span>Loaded from the live database</span><div><button className="active">Table</button><button>Signals</button></div></div>
-      <section className="data-table panel">
+      {showFilters && <section className="advanced-filters"><label>Response<select value={statusFilter} onChange={event => { setStatusFilter(event.target.value); setPage(1); }}><option value="all">All responses</option><option value="success">Successful</option><option value="failed">Failed</option></select></label><label>Change state<select value={changeFilter} onChange={event => { setChangeFilter(event.target.value); setPage(1); }}><option value="all">All changes</option><option value="changed">Changed</option><option value="baseline">Baseline only</option></select></label><label>Latency<select value={latencyFilter} onChange={event => { setLatencyFilter(event.target.value); setPage(1); }}><option value="all">Any latency</option><option value="fast">Under 500 ms</option><option value="medium">500–1,499 ms</option><option value="slow">1,500+ ms</option></select></label><button onClick={() => { setStatusFilter("all"); setChangeFilter("all"); setLatencyFilter("all"); setPage(1); }}>Clear filters</button></section>}
+      <div className="results-summary"><strong>{finalFiltered.length.toLocaleString()} persisted results</strong><span>Loaded from the live database</span><div><button className={displayMode === "table" ? "active" : ""} onClick={() => setDisplayMode("table")}>Table</button><button className={displayMode === "signals" ? "active" : ""} onClick={() => setDisplayMode("signals")}>Signals</button></div></div>
+      {displayMode === "table" ? <section className="data-table panel">
         <div className="table-head"><span>Domain</span><span>Technology stack</span><span>Last crawl</span><span>Response</span><span>Latest change</span><span /></div>
-        {filtered.map((domain) => <button className="table-row" key={domain.name} onClick={() => onDomain(domain)}><span className="domain-cell"><i>{domain.name.slice(0, 2).toUpperCase()}</i><span><strong>{domain.name}</strong><small>{domain.title}</small></span></span><span className="stack-cell">{domain.technologies.slice(0, 3).map(t => <TechChip key={t} name={t} compact />)}{domain.technologies.length > 3 && <em>+{domain.technologies.length - 3}</em>}</span><span className="crawl-cell"><strong>{domain.lastCrawl}</strong><small>{domain.latency} ms</small></span><span><b className={`status-badge ${domain.status === 200 ? "success" : "warning"}`}>{domain.status}</b></span><span><b className={`change-badge ${domain.tone}`}>{domain.change}</b></span><span><ChevronRight size={16} /></span></button>)}
-        {filtered.length === 0 && <div className="empty-state"><Search size={28} /><h3>No matching domains</h3><p>Try removing a technology filter or broadening your search.</p></div>}
-      </section>
-      <div className="pagination"><span>Showing all {filtered.length} stored domains</span><div><button disabled>Previous</button><button className="active">1</button><button disabled>Next</button></div></div>
+        {pageRows.map((domain) => <button className="table-row" key={domain.name} onClick={() => onDomain(domain)}><span className="domain-cell"><i>{domain.name.slice(0, 2).toUpperCase()}</i><span><strong>{domain.name}</strong><small>{domain.title}</small></span></span><span className="stack-cell">{domain.technologies.slice(0, 3).map(t => <TechChip key={t} name={t} compact />)}{domain.technologies.length > 3 && <em>+{domain.technologies.length - 3}</em>}</span><span className="crawl-cell"><strong>{domain.lastCrawl}</strong><small>{domain.latency} ms</small></span><span><b className={`status-badge ${domain.status >= 200 && domain.status < 400 ? "success" : "warning"}`}>{domain.status || domain.errorType}</b></span><span><b className={`change-badge ${domain.tone}`}>{domain.change}</b></span><span><ChevronRight size={16} /></span></button>)}
+        {!pageRows.length && <div className="empty-state"><Search size={28} /><h3>No matching domains</h3><p>Try removing a filter or broadening your search.</p></div>}
+      </section> : <section className="signal-grid">{pageRows.map(domain => <button className="panel signal-card" key={domain.id} onClick={() => onDomain(domain)}><div><span>{domain.name.slice(0, 2).toUpperCase()}</span><div><strong>{domain.name}</strong><small>{domain.detections.length} current detections · {domain.confidence}% top confidence</small></div><ChevronRight size={16} /></div><div className="signal-card-stack">{domain.technologies.map(technology => <TechChip key={technology} name={technology} compact />)}{!domain.technologies.length && <em>No supported signals detected</em>}</div><footer><span>{domain.status || domain.errorType}</span><span>{domain.latency} ms</span><span>{domain.change}</span></footer></button>)}{!pageRows.length && <div className="panel empty-state"><Search size={28} /><h3>No matching signals</h3><p>Try removing a filter or broadening your search.</p></div>}</section>}
+      <div className="pagination"><span>Showing {finalFiltered.length ? (safePage - 1) * pageSize + 1 : 0}–{Math.min(safePage * pageSize, finalFiltered.length)} of {finalFiltered.length} stored domains</span><div><button disabled={safePage === 1} onClick={() => setPage(value => Math.max(1, value - 1))}>Previous</button>{Array.from({ length: pageCount }, (_, index) => index + 1).slice(Math.max(0, safePage - 3), Math.max(5, safePage + 2)).map(pageNumber => <button key={pageNumber} className={safePage === pageNumber ? "active" : ""} onClick={() => setPage(pageNumber)}>{pageNumber}</button>)}<button disabled={safePage === pageCount} onClick={() => setPage(value => Math.min(pageCount, value + 1))}>Next</button></div></div>
     </div>
   );
 }
@@ -545,7 +589,6 @@ function SettingsView({ preferences, onChange }: { preferences: Preferences; onC
 
 function ProfileView({ name, stats, domains, onSave }: { name: string; stats: Stats; domains: Domain[]; onSave: (name: string) => void }) {
   const [draftName, setDraftName] = useState(name);
-  useEffect(() => setDraftName(name), [name]);
   const initials = name.split(/\s+/).map(part => part[0]).join("").slice(0, 2).toUpperCase();
   const evidenceCount = domains.reduce((sum, domain) => sum + domain.detections.reduce((inner, detection) => inner + detection.evidence.length, 0), 0);
   return (
@@ -566,14 +609,20 @@ function ProfileView({ name, stats, domains, onSave }: { name: string; stats: St
   );
 }
 
+function NotificationsPanel({ changes, domains, failed, onClose, onChangeFeed, onDomain }: { changes: ChangeEvent[]; domains: Domain[]; failed: number; onClose: () => void; onChangeFeed: () => void; onDomain: (domain: Domain) => void }) {
+  const recentChanges = changes.slice(0, 5);
+  const failures = domains.filter(domain => domain.errorType).slice(0, 3);
+  return <div className="notifications-wrap"><button className="notifications-overlay" aria-label="Close notifications" onClick={onClose} /><aside className="notifications-panel"><header><div><h2>Notifications</h2><p>{recentChanges.length + failures.length} current workspace updates</p></div><button className="icon-button" aria-label="Close notifications" onClick={onClose}><X size={17} /></button></header><section><h3>Recent changes</h3>{recentChanges.map(change => { const domain = domains.find(item => item.id === change.domainId); return <button key={change.id} disabled={!domain} onClick={() => domain && onDomain(domain)}><span className="notification-icon change"><History size={14} /></span><span><strong>{change.domain}</strong><small>{change.eventType.replaceAll("_", " ")} · {relativeTime(change.detectedAt)}</small></span><ChevronRight size={15} /></button>; })}{!recentChanges.length && <p className="notification-empty">No change events yet.</p>}</section><section><h3>Failed crawls · {failed}</h3>{failures.map(domain => <button key={domain.id} onClick={() => onDomain(domain)}><span className="notification-icon failure"><CircleAlert size={14} /></span><span><strong>{domain.name}</strong><small>{domain.errorType} · {domain.lastCrawl}</small></span><ChevronRight size={15} /></button>)}{!failures.length && <p className="notification-empty">No current crawl failures.</p>}</section><footer><button className="secondary-button" onClick={onChangeFeed}>Open change feed <ArrowUpRight size={14} /></button></footer></aside></div>;
+}
+
 function DomainDrawer({ domain, onClose, onRecrawl }: { domain: Domain; onClose: () => void; onRecrawl: () => Promise<void> }) {
   const signals = domain.detections.flatMap(detection => detection.evidence.map(item => ({ ...item, technology: detection.technology, confidence: detection.confidence })));
   return <div className="drawer-wrap"><div className="drawer-overlay" onClick={onClose} /><aside className="drawer"><div className="drawer-top"><div className="drawer-domain"><span>{domain.name.slice(0, 2).toUpperCase()}</span><div><p>Live company intelligence</p><h2>{domain.name}</h2></div></div><button className="icon-button" onClick={onClose} aria-label="Close domain detail"><X size={20} /></button></div><div className="drawer-actions"><button className="primary-button" onClick={() => void onRecrawl()}><RefreshCw size={15} />Recrawl</button><button className="secondary-button" onClick={() => window.open(domain.url, "_blank", "noopener,noreferrer")}><ExternalLink size={15} />Visit site</button></div><div className="drawer-summary"><div><span>Status</span><strong className={domain.status >= 200 && domain.status < 400 ? "status-ok" : ""}><i />{domain.status || domain.errorType || "Unknown"}</strong></div><div><span>Last crawl</span><strong>{domain.lastCrawl}</strong></div><div><span>Latency</span><strong>{domain.latency} ms</strong></div><div><span>Confidence</span><strong>{domain.confidence}%</strong></div></div><section className="drawer-section"><div className="section-title"><h3>Current technology stack</h3><span>{domain.technologies.length} detected</span></div><div className="stack-cards">{domain.detections.map(detection => <div className="stack-card" key={detection.technology}><div><span className="large-tech-dot" style={{ background: technologyColor[detection.technology] || "#64748b" }} /><div><strong>{detection.technology}</strong><small>{detection.evidence.length} contributing signal{detection.evidence.length === 1 ? "" : "s"}</small></div></div><b>{Math.round(detection.confidence * 100)}%</b></div>)}{!domain.detections.length && <p className="no-signals">No supported technologies detected in the returned HTML.</p>}</div></section><section className="drawer-section"><div className="section-title"><h3>Detection evidence</h3><span>Persisted signals</span></div><div className="evidence-list">{signals.map(item => <div key={item.id}><Check size={14} /><span><strong>{item.technology} · {item.kind}</strong><code>{item.description}: {item.value}</code></span><b>{Math.round(item.confidence * 100)}%</b></div>)}{!signals.length && <div><CircleAlert size={14} /><span><strong>No evidence rows</strong><code>The crawl completed without a supported rule match.</code></span><b>—</b></div>}</div></section><section className="drawer-section"><div className="section-title"><h3>Crawl history</h3><span>{domain.history.length} persisted attempts</span></div><div className="timeline">{domain.history.map(attempt => <div key={attempt.id}><i className={attempt.status === "succeeded" ? "added" : ""} /><time>{relativeTime(attempt.finishedAt)}</time><span><strong>{attempt.status === "succeeded" ? `HTTP ${attempt.httpStatus}` : attempt.errorType}</strong><small>{attempt.durationMs} ms · persisted attempt</small></span></div>)}</div></section></aside></div>;
 }
 
-function SubmitModal({ busy, onClose, onSubmit }: { busy: boolean; onClose: () => void; onSubmit: (domains: string[]) => Promise<void> }) {
-  const [priority, setPriority] = useState("Normal");
+function SubmitModal({ busy, onClose, onSubmit }: { busy: boolean; onClose: () => void; onSubmit: (domains: string[], priority: "low" | "normal" | "high") => Promise<void> }) {
+  const [priority, setPriority] = useState<"low" | "normal" | "high">("normal");
   const [value, setValue] = useState("stripe.com\nlinear.app\nposthog.com");
   const values = [...new Set(value.split(/[\n,]/).map(item => item.trim()).filter(Boolean))].slice(0, 20);
-  return <div className="modal-wrap"><div className="modal-overlay" onClick={onClose} /><div className="modal"><div className="modal-header"><div><span><Bot size={20} /></span><div><h2>Run a real crawl</h2><p>Fetched now, analyzed, and persisted to the live database.</p></div></div><button className="icon-button" onClick={onClose} disabled={busy}><X size={19} /></button></div><label>Domains<textarea value={value} onChange={event => setValue(event.target.value)} disabled={busy} /></label><div className="modal-options"><label>Priority<select value={priority} onChange={e => setPriority(e.target.value)} disabled={busy}><option>Normal</option></select></label><label className="toggle-row"><span><strong>Respect robots.txt</strong><small>Always enabled for hosted crawls</small></span><input type="checkbox" checked readOnly /></label></div><div className="callout"><CircleAlert size={17} /><span>Up to 20 public HTTP(S) domains per job. Each request has a 12-second timeout and 2 MB response limit.</span></div><div className="modal-footer"><button className="secondary-button" onClick={onClose} disabled={busy}>Cancel</button><button className="primary-button" onClick={() => void onSubmit(values)} disabled={busy || !values.length}>{busy ? <RefreshCw size={15} /> : <Play size={15} />}{busy ? "Crawling…" : `Crawl ${values.length} domain${values.length === 1 ? "" : "s"}`}</button></div></div></div>;
+  return <div className="modal-wrap"><div className="modal-overlay" onClick={onClose} /><div className="modal"><div className="modal-header"><div><span><Bot size={20} /></span><div><h2>Run a real crawl</h2><p>Fetched now, analyzed, and persisted to the live database.</p></div></div><button className="icon-button" onClick={onClose} disabled={busy}><X size={19} /></button></div><label>Domains<textarea value={value} onChange={event => setValue(event.target.value)} disabled={busy} /></label><div className="modal-options"><label>Priority<select value={priority} onChange={e => setPriority(e.target.value as "low" | "normal" | "high")} disabled={busy}><option value="low">Low · sequential</option><option value="normal">Normal · 2 concurrent</option><option value="high">High · 3 concurrent</option></select></label><label className="toggle-row"><span><strong>Respect robots.txt</strong><small>Always enabled for hosted crawls</small></span><input type="checkbox" checked readOnly /></label></div><div className="callout"><CircleAlert size={17} /><span>Up to 20 public HTTP(S) domains per job and 10 jobs per 15 minutes. Each request has a 12-second timeout and 2 MB response limit.</span></div><div className="modal-footer"><button className="secondary-button" onClick={onClose} disabled={busy}>Cancel</button><button className="primary-button" onClick={() => void onSubmit(values, priority)} disabled={busy || !values.length}>{busy ? <RefreshCw size={15} /> : <Play size={15} />}{busy ? "Crawling…" : `Crawl ${values.length} domain${values.length === 1 ? "" : "s"}`}</button></div></div></div>;
 }

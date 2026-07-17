@@ -19,6 +19,7 @@ export function ensureSchema() {
   const d1 = env.DB;
   schemaReady = d1.batch([
     d1.prepare(`CREATE TABLE IF NOT EXISTS crawl_jobs (id text PRIMARY KEY NOT NULL, status text DEFAULT 'running' NOT NULL, requested_count integer NOT NULL, completed_count integer DEFAULT 0 NOT NULL, failed_count integer DEFAULT 0 NOT NULL, created_at text DEFAULT CURRENT_TIMESTAMP NOT NULL, finished_at text)`),
+    d1.prepare(`CREATE TABLE IF NOT EXISTS crawl_rate_limits (key text PRIMARY KEY NOT NULL, window_start text NOT NULL, request_count integer DEFAULT 0 NOT NULL, updated_at text NOT NULL)`),
     d1.prepare(`CREATE TABLE IF NOT EXISTS domains (id text PRIMARY KEY NOT NULL, hostname text NOT NULL, normalized_url text NOT NULL, title text DEFAULT '' NOT NULL, description text DEFAULT '' NOT NULL, last_http_status integer, last_latency_ms integer, last_error_type text, last_crawled_at text, created_at text DEFAULT CURRENT_TIMESTAMP NOT NULL)`),
     d1.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS domains_hostname_uq ON domains (hostname)`),
     d1.prepare(`CREATE INDEX IF NOT EXISTS domains_last_crawled_idx ON domains (last_crawled_at)`),

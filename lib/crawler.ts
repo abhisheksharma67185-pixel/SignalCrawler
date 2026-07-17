@@ -37,8 +37,15 @@ export type CrawlResult = {
 };
 
 export class CrawlError extends Error {
-  constructor(public readonly type: CrawlErrorType, message: string, public readonly durationMs = 0, public readonly status?: number) {
+  readonly type: CrawlErrorType;
+  readonly durationMs: number;
+  readonly status?: number;
+
+  constructor(type: CrawlErrorType, message: string, durationMs = 0, status?: number) {
     super(message);
+    this.type = type;
+    this.durationMs = durationMs;
+    this.status = status;
   }
 }
 
@@ -147,4 +154,3 @@ export async function crawl(input: string): Promise<CrawlResult> {
     throw new CrawlError("FETCH_ERROR", error instanceof Error ? error.message : "Fetch failed", Date.now() - started);
   } finally { clearTimeout(timeout); }
 }
-

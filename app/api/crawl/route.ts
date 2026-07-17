@@ -1,32 +1,59 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { ensureSchema, getDb } from "../../../db";
 import { crawl, CrawlError, normalizeUrl } from "../../../lib/crawler";
-import { crawlAttempts, crawlJobs, detections, domainChanges, domains, evidence, rawSnapshots } from "../../../db/schema";
+import { parsePriority, priorityConcurrency, RATE_LIMIT_JOBS, RATE_LIMIT_WINDOW_MS } from "../../../lib/job-policy";
+import { crawlAttempts, crawlJobs, crawlRateLimits, detections, domainChanges, domains, evidence, rawSnapshots } from "../../../db/schema";
 
 export const runtime = "edge";
 
 export async function POST(request: Request) {
   await ensureSchema();
-  let payload: { domains?: string[] };
-  try { payload = await request.json() as { domains?: string[] }; }
+  const rateLimit = await enforceRateLimit(request);
+  if (!rateLimit.allowed) return Response.json({ error: "Crawl limit reached. Try again after the current 15-minute window." }, { status: 429, headers: { "retry-after": String(rateLimit.retryAfterSeconds) } });
+
+  let payload: { domains?: string[]; priority?: "low" | "normal" | "high" };
+  try { payload = await request.json() as { domains?: string[]; priority?: "low" | "normal" | "high" }; }
   catch { return Response.json({ error: "Expected a JSON request body" }, { status: 400 }); }
 
   const requested = [...new Set((payload.domains ?? []).map(value => value.trim()).filter(Boolean))];
   if (!requested.length) return Response.json({ error: "At least one domain is required" }, { status: 400 });
   if (requested.length > 20) return Response.json({ error: "The hosted crawler accepts up to 20 domains per job" }, { status: 400 });
+  const priority = parsePriority(payload.priority);
+  if (!priority) return Response.json({ error: "Priority must be low, normal, or high" }, { status: 400 });
 
   const db = getDb();
   const jobId = crypto.randomUUID();
   await db.insert(crawlJobs).values({ id: jobId, requestedCount: requested.length });
 
-  const results = [];
-  for (const input of requested) results.push(await processDomain(db, jobId, input));
+  const concurrency = priorityConcurrency(priority);
+  const results: Awaited<ReturnType<typeof processDomain>>[] = [];
+  for (let index = 0; index < requested.length; index += concurrency) {
+    results.push(...await Promise.all(requested.slice(index, index + concurrency).map(input => processDomain(db, jobId, input))));
+  }
 
   const completed = results.filter(result => result.status === "succeeded").length;
   const failed = results.length - completed;
   await db.update(crawlJobs).set({ status: failed === requested.length ? "failed" : "succeeded", completedCount: completed, failedCount: failed, finishedAt: new Date().toISOString() }).where(eq(crawlJobs.id, jobId));
 
-  return Response.json({ jobId, requested: requested.length, completed, failed, results }, { status: 201 });
+  return Response.json({ jobId, priority, concurrency, requested: requested.length, completed, failed, results, rateLimit: { remaining: rateLimit.remaining } }, { status: 201 });
+}
+
+async function enforceRateLimit(request: Request) {
+  const identity = request.headers.get("oai-authenticated-user-email") || request.headers.get("cf-connecting-ip") || "anonymous";
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(identity.toLowerCase()));
+  const key = [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
+  const db = getDb();
+  const now = new Date();
+  const existing = await db.select().from(crawlRateLimits).where(eq(crawlRateLimits.key, key)).limit(1);
+  const record = existing[0];
+  const elapsed = record ? now.getTime() - new Date(record.windowStart).getTime() : RATE_LIMIT_WINDOW_MS;
+  if (record && elapsed < RATE_LIMIT_WINDOW_MS && record.requestCount >= RATE_LIMIT_JOBS) {
+    return { allowed: false, remaining: 0, retryAfterSeconds: Math.max(1, Math.ceil((RATE_LIMIT_WINDOW_MS - elapsed) / 1000)) };
+  }
+  const requestCount = !record || elapsed >= RATE_LIMIT_WINDOW_MS ? 1 : record.requestCount + 1;
+  const windowStart = !record || elapsed >= RATE_LIMIT_WINDOW_MS ? now.toISOString() : record.windowStart;
+  await db.insert(crawlRateLimits).values({ key, windowStart, requestCount, updatedAt: now.toISOString() }).onConflictDoUpdate({ target: crawlRateLimits.key, set: { windowStart, requestCount, updatedAt: now.toISOString() } });
+  return { allowed: true, remaining: RATE_LIMIT_JOBS - requestCount, retryAfterSeconds: 0 };
 }
 
 async function processDomain(db: ReturnType<typeof getDb>, jobId: string, input: string) {
