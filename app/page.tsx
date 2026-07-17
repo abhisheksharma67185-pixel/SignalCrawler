@@ -121,7 +121,7 @@ export default function Home() {
       const response = await fetch("/api/domains", { cache: "no-store" });
       if (!response.ok) throw new Error("Could not load crawl data");
       const payload = await response.json() as { domains: Domain[]; stats: Stats };
-      setDomains(payload.domains.map(domain => ({ ...domain, lastCrawl: relativeTime(domain.lastCrawledAt), country: "—" })));
+      setDomains(payload.domains.map(domain => ({ ...domain, status: domain.errorType ? 0 : domain.status, lastCrawl: relativeTime(domain.lastCrawledAt), country: "—" })));
       setStats(payload.stats);
     } catch (error) {
       setToast(error instanceof Error ? error.message : "Could not load crawl data");
