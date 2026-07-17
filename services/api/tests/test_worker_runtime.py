@@ -28,9 +28,13 @@ class FakeRepository:
         self.successes = []
         self.failures = []
         self.heartbeats = []
+        self.has_queued = False
 
-    async def claim_job(self, job_id: str, worker_id: str, lease_seconds: int):
+    async def claim_job(self, job_id: str, worker_id: str, lease_seconds: int, limit: int):
         return [self.work]
+
+    async def job_has_queued_attempts(self, job_id):
+        return self.has_queued
 
     async def complete_success(self, *args):
         self.successes.append(args)
@@ -82,3 +86,16 @@ def test_worker_claims_processes_and_persists_success() -> None:
     assert len(repository.successes) == 1
     assert repository.successes[0][0] == work
     assert repository.successes[0][2][0].technology == "Cloudflare"
+
+
+def test_worker_republishes_large_job_for_another_worker() -> None:
+    job_id = uuid4()
+    work = AttemptWork(1, job_id, 2, "https://example.com/", 0, 60, True)
+    repository = FakeRepository(work)
+    repository.has_queued = True
+    queue = FakeQueue()
+    queue.next = QueuedJob(str(job_id), 60)
+    worker = CrawlWorker(repository, queue, FakeCrawler(), FakeDetector(), FakeSnapshots(), Settings(), worker_id="worker-test")
+
+    assert asyncio.run(worker.run_once()) is True
+    assert queue.enqueued == [(str(job_id), 60, 0)]

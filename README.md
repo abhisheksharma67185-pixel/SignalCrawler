@@ -22,6 +22,8 @@ React dashboard -> Hosted crawl API -> D1 (live demo system of record)
 
 The crawler starts with normal HTTP requests. Browser automation belongs behind a measured fallback policy for pages that produce insufficient HTML, not in the default path.
 
+Prometheus scrapes the API, scheduler, and every DNS-discovered worker replica. See [`docs/quality-observability-scale.md`](docs/quality-observability-scale.md) for the quality gate, metric contract, alerts, benchmark method, and claim boundaries.
+
 ## Data flow
 
 1. The API normalizes and deduplicates a submitted domain list.
@@ -39,6 +41,8 @@ The crawler starts with normal HTTP requests. Browser automation belongs behind 
 **Raw and normalized data stay separate.** Detector rules will evolve. Keeping compressed snapshots makes rule replay, incident investigation, and backfills possible without repeatedly touching external sites.
 
 **Detection is evidence-first.** A boolean such as `nextjs=true` is not enough. Every result records the signal type, matched value, description, weight, and aggregate confidence.
+
+**Detection changes have a quality gate.** The Python detector uses a versioned 27-technology catalog and a controlled labeled corpus with positive, negative, mixed, and version-extraction cases. Precision and recall thresholds fail the evaluation command and test suite. The corpus is a regression suite, not a claim about accuracy across the public web.
 
 **Retries depend on error semantics.** Timeouts, DNS failures, 5xx responses, and transient database failures use capped exponential backoff with jitter. Robots exclusions, most 4xx responses, oversized bodies, and invalid content types are terminal. Parser failures retain the snapshot for diagnosis.
 
@@ -80,13 +84,20 @@ docker compose up -d --build
 docker compose up -d --scale worker=3
 ```
 
-The dashboard runs on `http://localhost:3000` and the API documentation on `http://localhost:8000/docs`.
+The dashboard runs on `http://localhost:3000`, the API documentation on `http://localhost:8000/docs`, and Prometheus on `http://localhost:9090`.
 
 Run detector and normalization tests from `services/api` after installing the test extra:
 
 ```bash
 python -m pip install -e '.[test]'
 pytest
+```
+
+Run the detector quality gate and reproducible 10,000-page CPU pipeline benchmark:
+
+```bash
+PYTHONPATH=services/api python -m signalcrawler.evaluation
+PYTHONPATH=services/api python -m signalcrawler.benchmark --output benchmarks/results/latest.json
 ```
 
 ## Current scope and known limitations
@@ -97,7 +108,7 @@ The interface includes timestamp-backed overview ranges, keyboard search, live n
 
 The hosted deployment uses D1 because that is the deployment platform's managed relational store. The hosted slice still executes jobs within one request and retains only a SHA-256 hash, byte count, content type, and bounded 12 KB excerpt.
 
-The repository's Docker stack now provides the separate production path: transactional API enqueueing, idempotency keys, priority and delayed Redis queues, PostgreSQL `SKIP LOCKED` claims, worker leases, expired-lease recovery, retry rows with capped exponential backoff, scheduler recovery, compressed snapshot storage, current-stack replacement, change events, and worker heartbeats. It has been exercised end to end with the API, scheduler, worker, Redis, and PostgreSQL running as separate containers. Managed deployment, DNS/hosting enrichment, PostgreSQL dashboard wiring, and load-test infrastructure remain future work. See [`docs/worker-infrastructure.md`](docs/worker-infrastructure.md) for operation and failure semantics.
+The repository's Docker stack now provides the separate production path: transactional API enqueueing, idempotency keys, priority and delayed Redis queues, bounded PostgreSQL `SKIP LOCKED` claims that distribute large jobs across workers, worker leases, expired-lease recovery, retry rows with capped exponential backoff, scheduler recovery, compressed snapshot storage, current-stack replacement, change events, and worker heartbeats. Prometheus collects bounded-cardinality API, queue, attempt, latency, scheduler, and worker metrics and evaluates four initial alerts. It has been exercised end to end with the API, scheduler, worker, Redis, PostgreSQL, and Prometheus running as separate containers. Managed deployment, DNS/hosting enrichment, PostgreSQL dashboard wiring, and a disposable end-to-end load environment remain future work. See [`docs/worker-infrastructure.md`](docs/worker-infrastructure.md) for operation and failure semantics.
 
 No Rust component is included yet. The correct next step is to profile representative crawl replays, establish a reproducible baseline, and move only a demonstrated bottleneck such as signal matching or HTML extraction. Benchmark numbers will be published only after the benchmark harness exists.
 

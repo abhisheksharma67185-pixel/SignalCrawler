@@ -93,7 +93,9 @@ class Repository:
                 )
         return JobRecord(created["id"], created["status"], created["requested_count"], created["priority"], created["created_at"]), True
 
-    async def claim_job(self, job_id: str, worker_id: str, lease_seconds: int) -> list[AttemptWork]:
+    async def claim_job(
+        self, job_id: str, worker_id: str, lease_seconds: int, limit: int = 100
+    ) -> list[AttemptWork]:
         lease_expires = datetime.now(UTC) + timedelta(seconds=lease_seconds)
         claimed: list[AttemptWork] = []
         async with self.sessions() as session, session.begin():
@@ -113,8 +115,9 @@ class Repository:
                         WHERE job_id = :job_id AND status = 'queued'
                         ORDER BY retry_count, id
                         FOR UPDATE SKIP LOCKED
+                        LIMIT :limit
                     """),
-                    {"job_id": job_id},
+                    {"job_id": job_id, "limit": limit},
                 )
             ).mappings().all()
             for row in rows:
@@ -134,6 +137,15 @@ class Repository:
             if claimed:
                 await session.execute(text("UPDATE crawl_jobs SET status = 'running', started_at = COALESCE(started_at, now()) WHERE id = :job_id"), {"job_id": job_id})
         return claimed
+
+    async def job_has_queued_attempts(self, job_id: UUID) -> bool:
+        async with self.sessions() as session:
+            return bool((await session.execute(text("""
+                SELECT EXISTS(
+                    SELECT 1 FROM crawl_attempts
+                    WHERE job_id = :job_id AND status = 'queued'
+                )
+            """), {"job_id": job_id})).scalar_one())
 
     async def complete_success(
         self,
@@ -165,17 +177,17 @@ class Repository:
             current: set[str] = set()
             for detection in detections:
                 technology_id = (await session.execute(text("""
-                    INSERT INTO technologies (slug, name)
-                    VALUES (:slug, :name)
-                    ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
+                    INSERT INTO technologies (slug, name, category)
+                    VALUES (:slug, :name, :category)
+                    ON CONFLICT (name) DO UPDATE SET category = EXCLUDED.category
                     RETURNING id
-                """), {"slug": detection.technology.lower().replace(".", "-").replace(" ", "-"), "name": detection.technology})).scalar_one()
+                """), {"slug": detection.technology.lower().replace(".", "-").replace(" ", "-"), "name": detection.technology, "category": detection.category})).scalar_one()
                 detection_id = (await session.execute(text("""
                     INSERT INTO technology_detections
-                        (domain_id, technology_id, crawl_attempt_id, confidence, first_seen_at, last_seen_at, is_current)
-                    VALUES (:domain_id, :technology_id, :attempt_id, :confidence, now(), now(), true)
+                        (domain_id, technology_id, crawl_attempt_id, confidence, version, first_seen_at, last_seen_at, is_current)
+                    VALUES (:domain_id, :technology_id, :attempt_id, :confidence, :version, now(), now(), true)
                     RETURNING id
-                """), {"domain_id": work.domain_id, "technology_id": technology_id, "attempt_id": work.id, "confidence": detection.confidence})).scalar_one()
+                """), {"domain_id": work.domain_id, "technology_id": technology_id, "attempt_id": work.id, "confidence": detection.confidence, "version": detection.version})).scalar_one()
                 for item in detection.evidence:
                     await session.execute(text("""
                         INSERT INTO technology_evidence (detection_id, evidence_type, value, description, weight)
@@ -287,3 +299,38 @@ class Repository:
         async with self.sessions() as session:
             rows = (await session.execute(text("SELECT status::text, count(*) AS count FROM crawl_jobs GROUP BY status"))).mappings().all()
         return {row["status"]: row["count"] for row in rows}
+
+    async def metrics_snapshot(self) -> dict[str, object]:
+        async with self.sessions() as session:
+            attempts = (await session.execute(text("""
+                SELECT status::text, COALESCE(error_type, 'none') AS error_type, count(*) AS count
+                FROM crawl_attempts GROUP BY status, error_type
+            """))).mappings().all()
+            duration = (await session.execute(text("""
+                SELECT count(duration_ms) AS count,
+                       COALESCE(sum(duration_ms), 0) AS sum_ms,
+                       count(*) FILTER (WHERE duration_ms <= 100) AS le_100,
+                       count(*) FILTER (WHERE duration_ms <= 500) AS le_500,
+                       count(*) FILTER (WHERE duration_ms <= 1000) AS le_1000,
+                       count(*) FILTER (WHERE duration_ms <= 2500) AS le_2500,
+                       count(*) FILTER (WHERE duration_ms <= 5000) AS le_5000,
+                       count(*) FILTER (WHERE duration_ms <= 10000) AS le_10000,
+                       count(*) FILTER (WHERE duration_ms <= 30000) AS le_30000
+                FROM crawl_attempts WHERE duration_ms IS NOT NULL
+            """))).mappings().one()
+            workers = (await session.execute(text("""
+                SELECT worker_type, state, count(*) AS count
+                FROM worker_heartbeats
+                WHERE heartbeat_at >= now() - interval '30 seconds'
+                GROUP BY worker_type, state
+            """))).mappings().all()
+            stale_workers = (await session.execute(text("""
+                SELECT count(*) FROM worker_heartbeats
+                WHERE heartbeat_at < now() - interval '30 seconds' AND state <> 'stopped'
+            """))).scalar_one()
+        return {
+            "attempts": [dict(row) for row in attempts],
+            "duration": dict(duration),
+            "workers": [dict(row) for row in workers],
+            "stale_workers": stale_workers,
+        }

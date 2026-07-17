@@ -51,8 +51,9 @@ class Detection:
     technology: str
     confidence: float
     evidence: tuple[Evidence, ...]
+    category: str = "Other"
+    version: str | None = None
 
 
 def should_retry(error_type: ErrorType, attempt: int, max_attempts: int = 3) -> bool:
     return attempt < max_attempts and error_type in RETRYABLE_ERRORS
-

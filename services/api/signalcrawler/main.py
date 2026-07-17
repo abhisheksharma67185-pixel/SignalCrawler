@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+import time
 from typing import Annotated
 
 from fastapi import FastAPI, Header, HTTPException, Query, Request, status
@@ -12,6 +13,7 @@ from sqlalchemy import text
 from .config import get_settings
 from .database import create_engine, create_session_factory
 from .queue import create_queue
+from .metrics import api_metrics
 from .repository import Repository
 from .urls import normalize_url
 
@@ -53,6 +55,25 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="SignalCrawler API", version="0.2.0", lifespan=lifespan)
 
 
+@app.middleware("http")
+async def instrument_requests(request: Request, call_next):
+    started = time.monotonic()
+    status_code = 500
+    try:
+        response = await call_next(request)
+        status_code = response.status_code
+        return response
+    except Exception:
+        status_code = 500
+        raise
+    finally:
+        route = request.scope.get("route")
+        path = getattr(route, "path", "unmatched")
+        labels = {"method": request.method, "route": path, "status": str(status_code)}
+        api_metrics.increment("signalcrawler_http_requests_total", "HTTP requests handled by the API", labels)
+        api_metrics.observe("signalcrawler_http_request_duration_seconds", "API request duration", time.monotonic() - started, {"method": request.method, "route": path})
+
+
 @app.get("/health")
 async def health(request: Request) -> dict[str, str]:
     async with request.app.state.repository.sessions() as session:
@@ -64,8 +85,29 @@ async def health(request: Request) -> dict[str, str]:
 @app.get("/metrics", response_class=PlainTextResponse)
 async def metrics(request: Request) -> str:
     counts = await request.app.state.repository.job_counts()
-    lines = ["signalcrawler_api_up 1"]
+    snapshot = await request.app.state.repository.metrics_snapshot()
+    ready_depth, delayed_depth = await request.app.state.queue.redis.zcard(request.app.state.queue.settings.ready_queue), await request.app.state.queue.redis.zcard(request.app.state.queue.settings.delayed_queue)
+    lines = [api_metrics.render().rstrip(), "# TYPE signalcrawler_api_up gauge", "signalcrawler_api_up 1"]
     lines.extend(f'signalcrawler_jobs{{status="{name}"}} {count}' for name, count in sorted(counts.items()))
+    lines.extend((
+        "# TYPE signalcrawler_queue_depth gauge",
+        f'signalcrawler_queue_depth{{queue="ready"}} {ready_depth}',
+        f'signalcrawler_queue_depth{{queue="delayed"}} {delayed_depth}',
+        "# TYPE signalcrawler_attempts_persisted_total counter",
+    ))
+    lines.extend(f'signalcrawler_attempts_persisted_total{{status="{row["status"]}",error_type="{row["error_type"]}"}} {row["count"]}' for row in snapshot["attempts"])
+    duration = snapshot["duration"]
+    lines.extend(("# TYPE signalcrawler_attempt_duration_persisted_seconds histogram",))
+    for milliseconds, key in ((100, "le_100"), (500, "le_500"), (1000, "le_1000"), (2500, "le_2500"), (5000, "le_5000"), (10000, "le_10000"), (30000, "le_30000")):
+        lines.append(f'signalcrawler_attempt_duration_persisted_seconds_bucket{{le="{milliseconds / 1000:g}"}} {duration[key]}')
+    lines.extend((
+        f'signalcrawler_attempt_duration_persisted_seconds_bucket{{le="+Inf"}} {duration["count"]}',
+        f'signalcrawler_attempt_duration_persisted_seconds_count {duration["count"]}',
+        f'signalcrawler_attempt_duration_persisted_seconds_sum {duration["sum_ms"] / 1000:g}',
+        "# TYPE signalcrawler_workers gauge",
+    ))
+    lines.extend(f'signalcrawler_workers{{type="{row["worker_type"]}",state="{row["state"]}"}} {row["count"]}' for row in snapshot["workers"])
+    lines.extend(("# TYPE signalcrawler_workers_stale gauge", f'signalcrawler_workers_stale {snapshot["stale_workers"]}'))
     return "\n".join(lines) + "\n"
 
 

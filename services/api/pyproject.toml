@@ -21,6 +21,11 @@ signalcrawler-api = "signalcrawler.main:app"
 signalcrawler-worker = "signalcrawler.worker:main"
 signalcrawler-scheduler = "signalcrawler.scheduler:main"
 signalcrawler-migrate = "signalcrawler.migrate:main"
+signalcrawler-evaluate = "signalcrawler.evaluation:main"
+signalcrawler-benchmark = "signalcrawler.benchmark:main"
+
+[tool.setuptools.package-data]
+signalcrawler = ["*.json"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

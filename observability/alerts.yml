@@ -1,0 +1,27 @@
+groups:
+  - name: signalcrawler
+    rules:
+      - alert: SignalCrawlerQueueBacklog
+        expr: signalcrawler_queue_depth{queue="ready"} > 1000
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: Ready queue has exceeded 1,000 jobs for ten minutes
+      - alert: SignalCrawlerStaleWorker
+        expr: signalcrawler_workers_stale > 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: A crawler worker heartbeat is stale
+      - alert: SignalCrawlerHighFailureRatio
+        expr: sum(rate(signalcrawler_attempts_total{outcome="failed"}[5m])) / clamp_min(sum(rate(signalcrawler_attempts_total[5m])), 1) > 0.1
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: More than 10 percent of crawl attempts are failing
+      - alert: SignalCrawlerP95LatencyHigh
+        expr: histogram_quantile(0.95, sum by (le) (rate(signalcrawler_attempt_duration_seconds_bucket[5m]))) > 10
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: Worker p95 attempt latency exceeds ten seconds

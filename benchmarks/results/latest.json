@@ -1,0 +1,78 @@
+{
+  "benchmark_version": 1,
+  "excludes": [
+    "network fetch latency",
+    "PostgreSQL writes",
+    "Redis queue latency"
+  ],
+  "generated_at": "2026-07-17T22:05:14.502120+00:00",
+  "machine": {
+    "logical_cpus": 10,
+    "platform": "macOS-26.5.1-arm64-arm-64bit",
+    "python": "3.12.10"
+  },
+  "runs": [
+    {
+      "compressed_megabytes": 1.29,
+      "detections": 10000,
+      "page_cpu_latency_ms": {
+        "p50": 0.8602,
+        "p95": 0.9107,
+        "p99": 0.9879
+      },
+      "pages": 10000,
+      "pages_per_second": 1165.39,
+      "scaling_vs_one_worker": 1.0,
+      "wall_seconds": 8.5808,
+      "workers": 1
+    },
+    {
+      "compressed_megabytes": 1.29,
+      "detections": 10000,
+      "page_cpu_latency_ms": {
+        "p50": 0.8743,
+        "p95": 1.2985,
+        "p99": 1.3452
+      },
+      "pages": 10000,
+      "pages_per_second": 2119.22,
+      "scaling_vs_one_worker": 1.82,
+      "wall_seconds": 4.7187,
+      "workers": 2
+    },
+    {
+      "compressed_megabytes": 1.29,
+      "detections": 10000,
+      "page_cpu_latency_ms": {
+        "p50": 0.9979,
+        "p95": 1.0635,
+        "p99": 1.4015
+      },
+      "pages": 10000,
+      "pages_per_second": 3872.03,
+      "scaling_vs_one_worker": 3.32,
+      "wall_seconds": 2.5826,
+      "workers": 4
+    },
+    {
+      "compressed_megabytes": 1.29,
+      "detections": 10000,
+      "page_cpu_latency_ms": {
+        "p50": 1.0401,
+        "p95": 2.4227,
+        "p99": 2.7459
+      },
+      "pages": 10000,
+      "pages_per_second": 5299.34,
+      "scaling_vs_one_worker": 4.55,
+      "wall_seconds": 1.887,
+      "workers": 8
+    }
+  ],
+  "scope": "offline detector + gzip snapshot + SHA-256 pipeline",
+  "workload": {
+    "pages": 10000,
+    "technology_mix": 5,
+    "uncompressed_bytes_per_page": 8192
+  }
+}

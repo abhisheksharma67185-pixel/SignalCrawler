@@ -9,6 +9,7 @@ from uuid import uuid4
 from .config import Settings, get_settings
 from .database import create_engine, create_session_factory
 from .queue import JobQueue, create_queue
+from .metrics import scheduler_metrics, start_metrics_server
 from .repository import Repository
 
 
@@ -21,6 +22,7 @@ class CrawlScheduler:
         self.stopping = asyncio.Event()
 
     async def run(self) -> None:
+        metrics_server = await start_metrics_server(scheduler_metrics, self.settings.scheduler_metrics_port)
         while not self.stopping.is_set():
             await self.tick()
             try:
@@ -28,6 +30,8 @@ class CrawlScheduler:
             except TimeoutError:
                 pass
         await self.repository.heartbeat(self.scheduler_id, "scheduler", "stopped")
+        metrics_server.close()
+        await metrics_server.wait_closed()
 
     async def tick(self) -> dict[str, int]:
         promoted = await self.queue.promote_due()
@@ -48,7 +52,10 @@ class CrawlScheduler:
             await self.queue.enqueue(job_id, priority)
             recovered += 1
         await self.repository.heartbeat(self.scheduler_id, "scheduler", "idle", {"promoted": promoted, "reclaimed": len(reclaimed), "scheduled": scheduled, "recovered": recovered})
-        return {"promoted": promoted, "reclaimed": len(reclaimed), "scheduled": scheduled, "recovered": recovered}
+        result = {"promoted": promoted, "reclaimed": len(reclaimed), "scheduled": scheduled, "recovered": recovered}
+        for action, count in result.items():
+            scheduler_metrics.increment("signalcrawler_scheduler_actions_total", "Scheduler actions", {"action": action}, count)
+        return result
 
 
 async def async_main() -> None:

@@ -71,7 +71,18 @@ services:
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
 
+  prometheus:
+    image: signalcrawler-prometheus:local
+    build: ./observability
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus"]
+    ports: ["${SIGNALCRAWLER_PROMETHEUS_PORT:-9090}:9090"]
+    volumes:
+      - prometheus_data:/prometheus
+    depends_on:
+      api: { condition: service_healthy }
+
 volumes:
   postgres_data:
   redis_data:
   snapshots:
+  prometheus_data:

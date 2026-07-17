@@ -12,6 +12,7 @@ from .config import Settings, get_settings
 from .crawler import AsyncCrawler, CrawlFailure, CrawlerConfig
 from .database import create_engine, create_session_factory
 from .detector import TechnologyDetector
+from .metrics import start_metrics_server, worker_metrics
 from .models import ErrorType, should_retry
 from .queue import JobQueue, create_queue
 from .repository import AttemptWork, Repository
@@ -44,6 +45,7 @@ class CrawlWorker:
         self.stopping = asyncio.Event()
 
     async def run(self) -> None:
+        metrics_server = await start_metrics_server(worker_metrics, self.settings.worker_metrics_port)
         heartbeat = asyncio.create_task(self._heartbeat_loop())
         try:
             while not self.stopping.is_set():
@@ -53,35 +55,54 @@ class CrawlWorker:
             with suppress(asyncio.CancelledError):
                 await heartbeat
             await self.repository.heartbeat(self.worker_id, "crawler", "stopped")
+            metrics_server.close()
+            await metrics_server.wait_closed()
 
     async def run_once(self) -> bool:
         queued = await self.queue.dequeue(timeout_seconds=2)
         if not queued:
             return False
-        work_items = await self.repository.claim_job(queued.job_id, self.worker_id, self.settings.lease_seconds)
+        work_items = await self.repository.claim_job(
+            queued.job_id,
+            self.worker_id,
+            self.settings.lease_seconds,
+            self.settings.worker_claim_batch_size,
+        )
         if not work_items:
             return True
+        if await self.repository.job_has_queued_attempts(work_items[0].job_id):
+            await self.queue.enqueue(queued.job_id, queued.priority)
+        worker_metrics.set("signalcrawler_worker_inflight", "Attempts currently owned by this worker process", len(work_items))
         await self.repository.heartbeat(self.worker_id, "crawler", "busy", {"job_id": queued.job_id, "attempts": len(work_items)})
         await asyncio.gather(*(self._process(item) for item in work_items))
+        worker_metrics.set("signalcrawler_worker_inflight", "Attempts currently owned by this worker process", 0)
         return True
 
     async def _process(self, work: AttemptWork) -> None:
         started = time.monotonic()
         try:
             page = await self.crawler.crawl(work.target_url, check_robots=work.respect_robots)
+            detection_started = time.monotonic()
             detections = self.detector.detect(page)
+            worker_metrics.observe("signalcrawler_detection_seconds", "Technology detection duration", time.monotonic() - detection_started)
             snapshot = await self.snapshots.put(work.id, work.job_id, page.html)
             await self.repository.complete_success(work, page, detections, snapshot, int((time.monotonic() - started) * 1000))
+            worker_metrics.increment("signalcrawler_attempts_total", "Completed crawl attempts", {"outcome": "succeeded", "error_type": "none"})
+            worker_metrics.increment("signalcrawler_detections_total", "Technology detections emitted", value=len(detections))
         except CrawlFailure as error:
             retry = should_retry(error.error_type, work.retry_count + 1)
             await self.repository.complete_failure(work, error.error_type, str(error), int((time.monotonic() - started) * 1000), retry)
             if retry:
                 await self.queue.enqueue(str(work.job_id), work.priority, retry_delay_seconds(work.retry_count))
+            worker_metrics.increment("signalcrawler_attempts_total", "Completed crawl attempts", {"outcome": "failed", "error_type": error.error_type.value})
         except Exception as error:
             retry = should_retry(ErrorType.PARSER_ERROR, work.retry_count + 1)
             await self.repository.complete_failure(work, ErrorType.PARSER_ERROR, str(error), int((time.monotonic() - started) * 1000), retry)
             if retry:
                 await self.queue.enqueue(str(work.job_id), work.priority, retry_delay_seconds(work.retry_count))
+            worker_metrics.increment("signalcrawler_attempts_total", "Completed crawl attempts", {"outcome": "failed", "error_type": ErrorType.PARSER_ERROR.value})
+        finally:
+            worker_metrics.observe("signalcrawler_attempt_duration_seconds", "End-to-end attempt duration", time.monotonic() - started)
 
     async def _heartbeat_loop(self) -> None:
         while True:

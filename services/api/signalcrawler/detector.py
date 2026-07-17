@@ -1,7 +1,9 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+import json
+import re
 from dataclasses import dataclass
+from pathlib import Path
 
 from .models import CrawledPage, Detection, Evidence
 
@@ -9,59 +11,86 @@ from .models import CrawledPage, Detection, Evidence
 @dataclass(frozen=True, slots=True)
 class Rule:
     technology: str
+    category: str
     kind: str
-    needle: str
+    pattern: str
     weight: float
     description: str
-    source: Callable[[CrawledPage], str]
+    version_pattern: str | None = None
+    excludes: tuple[str, ...] = ()
 
 
-def _html(page: CrawledPage) -> str:
-    return page.html.lower()
+def _source(page: CrawledPage, kind: str) -> str:
+    if kind == "html":
+        return page.html
+    if kind == "header":
+        return "\n".join(f"{key}: {value}" for key, value in page.headers.items())
+    if kind == "cookie":
+        return "\n".join(f"{key}={value}" for key, value in page.cookies.items())
+    raise ValueError(f"Unsupported rule source: {kind}")
 
 
-def _headers(page: CrawledPage) -> str:
-    return "\n".join(f"{key}:{value}" for key, value in page.headers.items()).lower()
+def load_rules(path: Path | None = None) -> tuple[Rule, ...]:
+    catalog_path = path or Path(__file__).with_name("technology_rules.json")
+    catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+    rules: list[Rule] = []
+    for technology in catalog["technologies"]:
+        for item in technology["rules"]:
+            rules.append(Rule(
+                technology=technology["name"],
+                category=technology["category"],
+                kind=item["source"],
+                pattern=item["pattern"],
+                weight=float(item["weight"]),
+                description=item["description"],
+                version_pattern=item.get("version_pattern"),
+                excludes=tuple(item.get("excludes", ())),
+            ))
+    return tuple(rules)
 
 
-RULES = (
-    Rule("Next.js", "html", "/_next/static/", 0.55, "Found a Next.js static asset", _html),
-    Rule("Next.js", "html", "__next_data__", 0.45, "Found the __NEXT_DATA__ payload", _html),
-    Rule("Next.js", "header", "x-nextjs-cache", 0.45, "Found the x-nextjs-cache response header", _headers),
-    Rule("React", "html", "data-reactroot", 0.60, "Found a React root marker", _html),
-    Rule("React", "html", "react-dom", 0.45, "Found a React DOM asset reference", _html),
-    Rule("Shopify", "html", "cdn.shopify.com", 0.65, "Found a Shopify CDN asset", _html),
-    Rule("Shopify", "header", "x-shopid", 0.45, "Found a Shopify response header", _headers),
-    Rule("WordPress", "html", "/wp-content/", 0.65, "Found a wp-content asset path", _html),
-    Rule("WordPress", "html", "wp-json", 0.45, "Found a WordPress REST API reference", _html),
-    Rule("Cloudflare", "header", "cf-ray", 0.70, "Found the Cloudflare request identifier", _headers),
-    Rule("Cloudflare", "header", "cf-cache-status", 0.55, "Found Cloudflare cache metadata", _headers),
-    Rule("Google Analytics", "html", "googletagmanager.com/gtag", 0.75, "Found the gtag loader", _html),
-    Rule("Stripe", "html", "js.stripe.com", 0.80, "Found Stripe.js", _html),
-    Rule("Stripe", "html", "stripe.com/v3", 0.55, "Found a Stripe v3 asset", _html),
-    Rule("HubSpot", "html", "js.hs-scripts.com", 0.80, "Found the HubSpot tracking loader", _html),
-)
+RULES = load_rules()
 
 
 class TechnologyDetector:
-    def __init__(self, rules: tuple[Rule, ...] = RULES) -> None:
+    def __init__(self, rules: tuple[Rule, ...] = RULES, threshold: float = 0.5) -> None:
         self.rules = rules
+        self.threshold = threshold
+        self._compiled = tuple((rule, re.compile(rule.pattern, re.IGNORECASE)) for rule in rules)
 
     def detect(self, page: CrawledPage) -> list[Detection]:
         matches: dict[str, list[Evidence]] = {}
-        for rule in self.rules:
-            if rule.needle in rule.source(page):
-                matches.setdefault(rule.technology, []).append(
-                    Evidence(rule.kind, rule.needle, rule.description, rule.weight)
-                )
-
-        detections = []
-        for technology, evidence in matches.items():
-            confidence = 1.0
-            for signal in evidence:
-                confidence *= 1.0 - signal.weight
-            detections.append(
-                Detection(technology, round(min(0.99, 1.0 - confidence), 2), tuple(evidence))
+        categories: dict[str, str] = {}
+        versions: dict[str, str] = {}
+        for rule, pattern in self._compiled:
+            source = _source(page, rule.kind)
+            if any(re.search(exclude, source, re.IGNORECASE) for exclude in rule.excludes):
+                continue
+            match = pattern.search(source)
+            if not match:
+                continue
+            value = match.group(0)[:240]
+            matches.setdefault(rule.technology, []).append(
+                Evidence(rule.kind, value, rule.description, rule.weight)
             )
-        return sorted(detections, key=lambda detection: detection.confidence, reverse=True)
+            categories[rule.technology] = rule.category
+            version_pattern = rule.version_pattern or rule.pattern
+            version_match = re.search(version_pattern, source, re.IGNORECASE)
+            if version_match and "version" in version_match.groupdict():
+                versions[rule.technology] = version_match.group("version")
 
+        detections: list[Detection] = []
+        for technology, evidence in matches.items():
+            remaining_probability = 1.0
+            for signal in evidence:
+                remaining_probability *= 1.0 - signal.weight
+            confidence = round(min(0.99, 1.0 - remaining_probability), 3)
+            if confidence >= self.threshold:
+                detections.append(Detection(
+                    technology=technology,
+                    confidence=confidence,
+                    evidence=tuple(evidence),
+                    category=categories[technology],
+                    version=versions.get(technology),
+                ))
+        return sorted(detections, key=lambda detection: (-detection.confidence, detection.technology))

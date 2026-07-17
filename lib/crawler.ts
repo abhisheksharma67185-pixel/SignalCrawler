@@ -1,3 +1,5 @@
+import catalog from "../services/api/signalcrawler/technology_rules.json" with { type: "json" };
+
 export type CrawlErrorType =
   | "INVALID_URL"
   | "ROBOTS_DISALLOWED"
@@ -19,6 +21,8 @@ export type TechnologyMatch = {
   technology: string;
   confidence: number;
   evidence: SignalEvidence[];
+  category: string;
+  version?: string;
 };
 
 export type CrawlResult = {
@@ -53,26 +57,18 @@ const MAX_BYTES = 2_000_000;
 const TIMEOUT_MS = 12_000;
 const USER_AGENT = "SignalCrawler/1.0 (+https://signalcrawler-intelligence.abhisheksharma67185.chatgpt.site)";
 
-type Rule = { technology: string; kind: SignalEvidence["kind"]; needle: string; weight: number; description: string };
+type Rule = { technology: string; category: string; kind: SignalEvidence["kind"]; pattern: RegExp; weight: number; description: string; versionPattern?: RegExp };
 
-const RULES: Rule[] = [
-  { technology: "Next.js", kind: "html", needle: "/_next/static/", weight: .55, description: "Found a Next.js static asset" },
-  { technology: "Next.js", kind: "html", needle: "__next_data__", weight: .45, description: "Found the __NEXT_DATA__ payload" },
-  { technology: "Next.js", kind: "header", needle: "x-nextjs-cache", weight: .45, description: "Found the x-nextjs-cache response header" },
-  { technology: "React", kind: "html", needle: "data-reactroot", weight: .60, description: "Found a React root marker" },
-  { technology: "React", kind: "html", needle: "react-dom", weight: .45, description: "Found a React DOM asset reference" },
-  { technology: "Shopify", kind: "html", needle: "cdn.shopify.com", weight: .65, description: "Found a Shopify CDN asset" },
-  { technology: "Shopify", kind: "header", needle: "x-shopid", weight: .45, description: "Found a Shopify response header" },
-  { technology: "WordPress", kind: "html", needle: "/wp-content/", weight: .65, description: "Found a wp-content asset path" },
-  { technology: "WordPress", kind: "html", needle: "wp-json", weight: .45, description: "Found a WordPress REST API reference" },
-  { technology: "Cloudflare", kind: "header", needle: "cf-ray", weight: .70, description: "Found the Cloudflare request identifier" },
-  { technology: "Cloudflare", kind: "header", needle: "cf-cache-status", weight: .55, description: "Found Cloudflare cache metadata" },
-  { technology: "Google Analytics", kind: "html", needle: "googletagmanager.com/gtag", weight: .75, description: "Found the gtag loader" },
-  { technology: "Stripe", kind: "html", needle: "js.stripe.com", weight: .80, description: "Found Stripe.js" },
-  { technology: "Stripe", kind: "html", needle: "stripe.com/v3", weight: .55, description: "Found a Stripe v3 asset" },
-  { technology: "HubSpot", kind: "html", needle: "js.hs-scripts.com", weight: .80, description: "Found the HubSpot tracking loader" },
-  { technology: "Vercel", kind: "header", needle: "x-vercel-id", weight: .75, description: "Found a Vercel deployment header" },
-];
+const javascriptPattern = (pattern: string) => pattern.replace(/\(\?P<([^>]+)>/g, "(?<$1>");
+const RULES: Rule[] = catalog.technologies.flatMap(technology => technology.rules.map(rule => ({
+  technology: technology.name,
+  category: technology.category,
+  kind: rule.source as SignalEvidence["kind"],
+  pattern: new RegExp(javascriptPattern(rule.pattern), "i"),
+  weight: rule.weight,
+  description: rule.description,
+  versionPattern: "version_pattern" in rule && rule.version_pattern ? new RegExp(javascriptPattern(rule.version_pattern), "i") : undefined,
+})));
 
 export function normalizeUrl(input: string): URL {
   const raw = input.trim();
@@ -117,15 +113,28 @@ function extractMeta(html: string) {
 
 function decodeEntities(value: string) { return value.replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">"); }
 
-function detect(html: string, headers: Headers): TechnologyMatch[] {
-  const sources = { html: html.toLowerCase(), header: [...headers.entries()].map(([k, v]) => `${k}:${v}`).join("\n").toLowerCase(), cookie: headers.get("set-cookie")?.toLowerCase() ?? "" };
+export function detect(html: string, headers: Headers): TechnologyMatch[] {
+  const sources = { html, header: [...headers.entries()].map(([k, v]) => `${k}: ${v}`).join("\n"), cookie: headers.get("set-cookie") ?? "" };
   const grouped = new Map<string, SignalEvidence[]>();
-  for (const rule of RULES) if (sources[rule.kind].includes(rule.needle)) {
+  const categories = new Map<string, string>();
+  const versions = new Map<string, string>();
+  for (const rule of RULES) {
+    const match = sources[rule.kind].match(rule.pattern);
+    if (!match) continue;
     const evidence = grouped.get(rule.technology) ?? [];
-    evidence.push({ kind: rule.kind, value: rule.needle, description: rule.description, weight: rule.weight });
+    evidence.push({ kind: rule.kind, value: match[0].slice(0, 240), description: rule.description, weight: rule.weight });
     grouped.set(rule.technology, evidence);
+    categories.set(rule.technology, rule.category);
+    const version = sources[rule.kind].match(rule.versionPattern ?? rule.pattern)?.groups?.version;
+    if (version) versions.set(rule.technology, version);
   }
-  return [...grouped].map(([technology, evidence]) => ({ technology, evidence, confidence: Math.min(.99, 1 - evidence.reduce((remaining, item) => remaining * (1 - item.weight), 1)) })).sort((a, b) => b.confidence - a.confidence);
+  return [...grouped].map(([technology, evidence]) => ({
+    technology,
+    evidence,
+    category: categories.get(technology) ?? "Other",
+    version: versions.get(technology),
+    confidence: Math.min(.99, 1 - evidence.reduce((remaining, item) => remaining * (1 - item.weight), 1)),
+  })).filter(item => item.confidence >= .5).sort((a, b) => b.confidence - a.confidence || a.technology.localeCompare(b.technology));
 }
 
 export async function crawl(input: string): Promise<CrawlResult> {
