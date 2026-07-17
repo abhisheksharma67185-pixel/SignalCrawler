@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "technologies": [
+    {"name":"Next.js","category":"Web frameworks","rules":[{"source":"html","pattern":"/_next/(?:static|image)/","weight":0.65,"description":"Next.js managed asset path"},{"source":"html","pattern":"__NEXT_DATA__","weight":0.7,"description":"Next.js hydration payload"},{"source":"header","pattern":"x-nextjs-(?:cache|matched-path):","weight":0.8,"description":"Next.js response header"}]},
+    {"name":"React","category":"JavaScript frameworks","rules":[{"source":"html","pattern":"data-reactroot(?:=|\\s)","weight":0.8,"description":"React root marker"},{"source":"html","pattern":"react-dom(?:\\.production)?(?:\\.min)?\\.js","weight":0.75,"description":"React DOM asset"}]},
+    {"name":"Vue.js","category":"JavaScript frameworks","rules":[{"source":"html","pattern":"(?:vue(?:\\.runtime)?(?:\\.global)?(?:\\.prod)?\\.js|data-v-[a-f0-9]{6,})","weight":0.75,"description":"Vue runtime or scoped component marker"}]},
+    {"name":"Angular","category":"JavaScript frameworks","rules":[{"source":"html","pattern":"(?:ng-version=|angular(?:\\.min)?\\.js)","weight":0.8,"description":"Angular version marker or runtime"}]},
+    {"name":"Svelte","category":"JavaScript frameworks","rules":[{"source":"html","pattern":"class=\\\"[^\\\"]*svelte-[a-z0-9]+","weight":0.8,"description":"Svelte scoped class"}]},
+    {"name":"Nuxt.js","category":"Web frameworks","rules":[{"source":"html","pattern":"(?:__NUXT__|/_nuxt/)","weight":0.8,"description":"Nuxt payload or asset path"}]},
+    {"name":"WordPress","category":"CMS","rules":[{"source":"html","pattern":"/(?:wp-content|wp-includes)/","weight":0.75,"description":"WordPress managed path"},{"source":"html","pattern":"<meta[^>]+name=[\"']generator[\"'][^>]+content=[\"']WordPress(?: (?P<version>[0-9.]+))?","weight":0.9,"description":"WordPress generator metadata","version_pattern":"WordPress(?: (?P<version>[0-9.]+))?"}]},
+    {"name":"Shopify","category":"Ecommerce","rules":[{"source":"html","pattern":"(?:cdn\\.shopify\\.com|Shopify\\.(?:theme|shop))","weight":0.85,"description":"Shopify CDN or runtime"},{"source":"header","pattern":"x-shopid:","weight":0.9,"description":"Shopify response header"}]},
+    {"name":"Webflow","category":"CMS","rules":[{"source":"html","pattern":"(?:data-wf-page=|assets\\.website-files\\.com)","weight":0.85,"description":"Webflow page or asset marker"}]},
+    {"name":"Wix","category":"CMS","rules":[{"source":"html","pattern":"(?:static\\.wixstatic\\.com|X-Wix-Renderer-Server)","weight":0.85,"description":"Wix asset or renderer marker"}]},
+    {"name":"Squarespace","category":"CMS","rules":[{"source":"html","pattern":"(?:static1\\.squarespace\\.com|squarespace-cdn\\.com)","weight":0.85,"description":"Squarespace asset host"}]},
+    {"name":"Cloudflare","category":"CDN","rules":[{"source":"header","pattern":"cf-ray:","weight":0.9,"description":"Cloudflare request identifier"},{"source":"header","pattern":"cf-cache-status:","weight":0.8,"description":"Cloudflare cache status"},{"source":"cookie","pattern":"__cf_bm=","weight":0.7,"description":"Cloudflare bot-management cookie"}]},
+    {"name":"Vercel","category":"Hosting","rules":[{"source":"header","pattern":"x-vercel-(?:id|cache):","weight":0.9,"description":"Vercel response metadata"}]},
+    {"name":"Netlify","category":"Hosting","rules":[{"source":"header","pattern":"x-nf-request-id:","weight":0.9,"description":"Netlify request identifier"}]},
+    {"name":"nginx","category":"Web servers","rules":[{"source":"header","pattern":"server:\\s*nginx(?:/(?P<version>[0-9.]+))?","weight":0.85,"description":"nginx server header","version_pattern":"nginx(?:/(?P<version>[0-9.]+))?"}]},
+    {"name":"Apache","category":"Web servers","rules":[{"source":"header","pattern":"server:\\s*Apache(?:/(?P<version>[0-9.]+))?","weight":0.85,"description":"Apache server header","version_pattern":"Apache(?:/(?P<version>[0-9.]+))?"}]},
+    {"name":"Google Analytics","category":"Analytics","rules":[{"source":"html","pattern":"(?:googletagmanager\\.com/gtag/js|google-analytics\\.com/analytics\\.js)","weight":0.9,"description":"Google Analytics loader"}]},
+    {"name":"Google Tag Manager","category":"Tag managers","rules":[{"source":"html","pattern":"googletagmanager\\.com/(?:gtm\\.js|ns\\.html\\?id=GTM-)","weight":0.9,"description":"Google Tag Manager container"}]},
+    {"name":"Stripe","category":"Payments","rules":[{"source":"html","pattern":"js\\.stripe\\.com/(?:v3|clover)/?","weight":0.9,"description":"Stripe JavaScript SDK"}]},
+    {"name":"PayPal","category":"Payments","rules":[{"source":"html","pattern":"paypal\\.com/sdk/js","weight":0.9,"description":"PayPal JavaScript SDK"}]},
+    {"name":"HubSpot","category":"Marketing automation","rules":[{"source":"html","pattern":"js\\.hs-scripts\\.com/[0-9]+\\.js","weight":0.9,"description":"HubSpot tracking loader"}]},
+    {"name":"Segment","category":"Analytics","rules":[{"source":"html","pattern":"cdn\\.segment\\.com/analytics\\.js","weight":0.9,"description":"Segment analytics loader"}]},
+    {"name":"Intercom","category":"Customer support","rules":[{"source":"html","pattern":"widget\\.intercom\\.io/widget/","weight":0.9,"description":"Intercom messenger widget"}]},
+    {"name":"Hotjar","category":"Analytics","rules":[{"source":"html","pattern":"static\\.hotjar\\.com/c/hotjar-","weight":0.9,"description":"Hotjar tracking loader"}]},
+    {"name":"Tailwind CSS","category":"UI frameworks","rules":[{"source":"html","pattern":"cdn\\.tailwindcss\\.com","weight":0.9,"description":"Tailwind browser CDN"}]},
+    {"name":"Bootstrap","category":"UI frameworks","rules":[{"source":"html","pattern":"bootstrap(?:\\.bundle)?(?:\\.min)?\\.(?:css|js)","weight":0.8,"description":"Bootstrap asset"}]},
+    {"name":"jQuery","category":"JavaScript libraries","rules":[{"source":"html","pattern":"jquery(?:-[0-9.]+)?(?:\\.min)?\\.js","weight":0.8,"description":"jQuery asset"}]}
+  ]
+}
