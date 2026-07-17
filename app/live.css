@@ -1,0 +1,10 @@
+.no-signals {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: 16px;
+  border: 1px dashed var(--line);
+  border-radius: 6px;
+  color: #7c847e;
+  font-size: 9px;
+  text-align: center;
+}

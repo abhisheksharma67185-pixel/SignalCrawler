@@ -2,13 +2,14 @@
 
 SignalCrawler is a production-oriented web intelligence system: submit domains, crawl with bounded concurrency, retain raw snapshots, extract explainable technology signals, normalize them into PostgreSQL, and compare successive crawls to produce a searchable change feed.
 
-This repository contains a deployed dashboard, the first Python crawler and detector core, the FastAPI contract, a normalized PostgreSQL migration, local infrastructure, and focused tests. Dashboard numbers are seeded demonstration data. No throughput or scale claim in this repository should be read as a benchmark.
+This repository contains a deployed, end-to-end crawler dashboard plus the Python/PostgreSQL service design. The hosted application performs real bounded HTTP crawls, persists attempts and excerpts, stores explainable technology evidence, and derives every displayed metric from its durable database. It intentionally begins empty: no throughput or scale claim in this repository should be read as a benchmark.
 
 ## Architecture
 
 ```text
-React dashboard -> FastAPI -> PostgreSQL (system of record)
-                           -> Redis (queue + in-flight dedupe)
+React dashboard -> Hosted crawl API -> D1 (live demo system of record)
+                -> FastAPI -> PostgreSQL (local production architecture)
+                           -> Redis (planned queue + in-flight dedupe)
                                       |
                                Crawl scheduler
                                       |
@@ -89,7 +90,9 @@ pytest
 
 ## Current scope and known limitations
 
-The Python core implements bounded HTTP crawling, robots checks, URL normalization, response limits, error categories, evidence-based detection rules, and API validation. The hosted dashboard currently uses realistic seeded data; wiring it to the API is the next integration milestone. Durable queue claims, snapshot object storage, DNS/hosting enrichment, migration tooling, and full end-to-end tests remain to be implemented.
+The hosted version is now a real vertical slice. Submitting up to 20 public domains performs bounded HTTP requests with robots checks, a 12-second timeout, private-target rejection, a 2 MB body limit, content-type validation, metadata extraction, 16 evidence-based rules, durable attempts, current-stack replacement, and before/after change detection. The dashboard reads only those persisted records; it has no seeded intelligence data.
+
+The hosted deployment uses D1 because that is the deployment platform's managed relational store. The repository retains the normalized PostgreSQL schema, FastAPI crawler, and Redis-oriented local architecture for the intended production system. The hosted slice executes jobs within one request rather than through durable distributed workers. Full raw bodies are not retained online; a SHA-256 hash, byte count, content type, and bounded 12 KB excerpt are stored. Durable queue claims, compressed object storage, DNS/hosting enrichment, PostgreSQL dashboard wiring, scheduled recrawls, and load-test infrastructure remain future work.
 
 No Rust component is included yet. The correct next step is to profile representative crawl replays, establish a reproducible baseline, and move only a demonstrated bottleneck such as signal matching or HTML extraction. Benchmark numbers will be published only after the benchmark harness exists.
 
@@ -111,4 +114,3 @@ No Rust component is included yet. The correct next step is to profile represent
 >
 > Best,  
 > Abhishek Sharma
-

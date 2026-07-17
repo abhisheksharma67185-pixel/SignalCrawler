@@ -35,11 +35,12 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 type View = "overview" | "explorer" | "operations";
 
 type Domain = {
+  id: string;
   name: string;
   title: string;
   status: number;
@@ -50,33 +51,26 @@ type Domain = {
   technologies: string[];
   change: string;
   tone: "added" | "removed" | "updated";
+  url: string;
+  description: string;
+  lastCrawledAt: string | null;
+  errorType: string | null;
+  detections: Array<{ technology: string; confidence: number; evidence: Array<{ id: string; kind: string; value: string; description: string; weight: number }> }>;
+  history: Array<{ id: string; status: string; httpStatus: number | null; durationMs: number; errorType: string | null; finishedAt: string }>;
 };
 
-const domains: Domain[] = [
-  { name: "linear.app", title: "Linear — Plan and build products", status: 200, latency: 184, lastCrawl: "2 min ago", country: "US", confidence: 98, technologies: ["Next.js", "React", "Cloudflare", "Stripe"], change: "Added Stripe", tone: "added" },
-  { name: "raycast.com", title: "Raycast — Your shortcut to everything", status: 200, latency: 231, lastCrawl: "7 min ago", country: "US", confidence: 96, technologies: ["Next.js", "React", "Cloudflare"], change: "Updated Next.js", tone: "updated" },
-  { name: "attio.com", title: "Attio — The AI-native CRM", status: 200, latency: 308, lastCrawl: "11 min ago", country: "GB", confidence: 94, technologies: ["Next.js", "React", "HubSpot", "Stripe"], change: "Added HubSpot", tone: "added" },
-  { name: "posthog.com", title: "PostHog — How developers build products", status: 200, latency: 412, lastCrawl: "18 min ago", country: "US", confidence: 97, technologies: ["Next.js", "React", "Cloudflare"], change: "Removed Segment", tone: "removed" },
-  { name: "notion.so", title: "Notion — Your connected workspace", status: 200, latency: 522, lastCrawl: "24 min ago", country: "US", confidence: 91, technologies: ["React", "Cloudflare", "Google Analytics"], change: "CDN changed", tone: "updated" },
-  { name: "loom.com", title: "Loom — Video messaging for work", status: 403, latency: 146, lastCrawl: "31 min ago", country: "US", confidence: 82, technologies: ["React", "Cloudflare", "HubSpot"], change: "Crawl blocked", tone: "removed" },
-  { name: "webflow.com", title: "Webflow — Website experience platform", status: 200, latency: 367, lastCrawl: "43 min ago", country: "US", confidence: 89, technologies: ["React", "Cloudflare", "Stripe"], change: "Title updated", tone: "updated" },
-];
+type Stats = { domains: number; attempts: number; successful: number; failed: number; detections: number; averageLatencyMs: number };
 
-const changes = [
-  { domain: "linear.app", event: "Stripe added", detail: "js.stripe.com/v3 detected on checkout flow", time: "2m", tech: "Stripe", tone: "mint" },
-  { domain: "attio.com", event: "HubSpot added", detail: "Tracking script loaded from js.hs-scripts.com", time: "11m", tech: "HubSpot", tone: "mint" },
-  { domain: "posthog.com", event: "Segment removed", detail: "No evidence across 4 consecutive snapshots", time: "18m", tech: "Segment", tone: "coral" },
-  { domain: "notion.so", event: "CDN changed", detail: "Origin moved from Fastly to Cloudflare", time: "24m", tech: "Cloudflare", tone: "amber" },
-  { domain: "vercel.com", event: "Next.js updated", detail: "Build signature changed to 15.4.x", time: "39m", tech: "Next.js", tone: "amber" },
-];
+const emptyStats: Stats = { domains: 0, attempts: 0, successful: 0, failed: 0, detections: 0, averageLatencyMs: 0 };
 
-const workers = [
-  { id: "crawler-07", zone: "iad-1", state: "Crawling", throughput: "18.4 r/s", memory: 62, heartbeat: "4s ago" },
-  { id: "crawler-12", zone: "iad-1", state: "Crawling", throughput: "17.9 r/s", memory: 58, heartbeat: "6s ago" },
-  { id: "crawler-03", zone: "fra-1", state: "Crawling", throughput: "16.2 r/s", memory: 71, heartbeat: "3s ago" },
-  { id: "etl-04", zone: "fra-1", state: "Normalizing", throughput: "31.7 p/s", memory: 46, heartbeat: "8s ago" },
-  { id: "detector-02", zone: "iad-1", state: "Matching", throughput: "29.1 p/s", memory: 54, heartbeat: "5s ago" },
-];
+function relativeTime(value: string | null) {
+  if (!value) return "Never";
+  const seconds = Math.max(0, Math.round((Date.now() - new Date(value).getTime()) / 1000));
+  if (seconds < 60) return `${seconds}s ago`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
+  return `${Math.floor(seconds / 86400)}d ago`;
+}
 
 const technologyColor: Record<string, string> = {
   "Next.js": "#111111",
@@ -103,7 +97,7 @@ function Metric({ label, value, change, direction = "up", accent }: { label: str
       <div className="metric-value" style={accent ? { color: accent } : undefined}>{value}</div>
       <div className={`metric-change ${direction}`}>
         {direction === "up" ? <ArrowUpRight size={14} /> : <ArrowDownRight size={14} />}
-        {change} <span>vs last 24h</span>
+        {change} <span>live data</span>
       </div>
     </div>
   );
@@ -117,6 +111,24 @@ export default function Home() {
   const [showSubmit, setShowSubmit] = useState(false);
   const [toast, setToast] = useState("");
   const [mobileNav, setMobileNav] = useState(false);
+  const [domains, setDomains] = useState<Domain[]>([]);
+  const [stats, setStats] = useState<Stats>(emptyStats);
+  const [loading, setLoading] = useState(true);
+  const [crawling, setCrawling] = useState(false);
+
+  async function refreshData() {
+    try {
+      const response = await fetch("/api/domains", { cache: "no-store" });
+      if (!response.ok) throw new Error("Could not load crawl data");
+      const payload = await response.json() as { domains: Domain[]; stats: Stats };
+      setDomains(payload.domains.map(domain => ({ ...domain, lastCrawl: relativeTime(domain.lastCrawledAt), country: "—" })));
+      setStats(payload.stats);
+    } catch (error) {
+      setToast(error instanceof Error ? error.message : "Could not load crawl data");
+    } finally { setLoading(false); }
+  }
+
+  useEffect(() => { void refreshData(); }, []);
 
   const filtered = useMemo(() => domains.filter((domain) => {
     const matchesQuery = domain.name.includes(query.toLowerCase()) || domain.title.toLowerCase().includes(query.toLowerCase());
@@ -124,10 +136,22 @@ export default function Home() {
     return matchesQuery && matchesTech;
   }), [query, techFilter]);
 
-  function submitJob() {
-    setShowSubmit(false);
-    setToast("Crawl job queued · 8 domains");
-    window.setTimeout(() => setToast(""), 3200);
+  async function submitJob(values: string[]) {
+    setCrawling(true);
+    setToast(`Crawling ${values.length} domain${values.length === 1 ? "" : "s"}…`);
+    try {
+      const response = await fetch("/api/crawl", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ domains: values }) });
+      const result = await response.json() as { completed?: number; failed?: number; error?: string };
+      if (!response.ok) throw new Error(result.error || "Crawl job failed");
+      setShowSubmit(false);
+      setToast(`Crawl finished · ${result.completed} succeeded · ${result.failed} failed`);
+      await refreshData();
+    } catch (error) {
+      setToast(error instanceof Error ? error.message : "Crawl job failed");
+    } finally {
+      setCrawling(false);
+      window.setTimeout(() => setToast(""), 5000);
+    }
   }
 
   return (
@@ -142,15 +166,15 @@ export default function Home() {
           <p className="nav-label">Workspace</p>
           <button className={view === "overview" ? "active" : ""} onClick={() => { setView("overview"); setMobileNav(false); }}><Gauge size={18} />Overview</button>
           <button className={view === "explorer" ? "active" : ""} onClick={() => { setView("explorer"); setMobileNav(false); }}><Globe2 size={18} />Domain explorer</button>
-          <button onClick={() => { setView("explorer"); setMobileNav(false); }}><Sparkles size={18} />Technologies<span className="nav-count">25</span></button>
+          <button onClick={() => { setView("explorer"); setMobileNav(false); }}><Sparkles size={18} />Technologies<span className="nav-count">{stats.detections}</span></button>
           <button onClick={() => { setView("overview"); setMobileNav(false); }}><History size={18} />Change feed<span className="live-dot" /></button>
           <p className="nav-label second">System</p>
           <button className={view === "operations" ? "active" : ""} onClick={() => { setView("operations"); setMobileNav(false); }}><Activity size={18} />Operations</button>
-          <button onClick={() => { setView("operations"); setMobileNav(false); }}><Boxes size={18} />Crawl jobs<span className="nav-count">14</span></button>
+          <button onClick={() => { setView("operations"); setMobileNav(false); }}><Boxes size={18} />Crawl attempts<span className="nav-count">{stats.attempts}</span></button>
           <button onClick={() => { setView("operations"); setMobileNav(false); }}><Server size={18} />Workers</button>
         </nav>
         <div className="sidebar-bottom">
-          <div className="system-status"><span /><div><strong>All systems nominal</strong><small>Updated 12s ago</small></div></div>
+          <div className="system-status"><span /><div><strong>Live data connected</strong><small>{stats.attempts} persisted attempts</small></div></div>
           <button><Settings size={18} />Settings</button>
           <div className="profile"><span>AS</span><div><strong>Abhishek Sharma</strong><small>Owner</small></div><ChevronRight size={16} /></div>
         </div>
@@ -162,25 +186,30 @@ export default function Home() {
           <div className="global-search"><Search size={17} /><input aria-label="Search domains" placeholder="Search domains, technologies, or changes" onChange={(e) => { setQuery(e.target.value); if (e.target.value) setView("explorer"); }} /><kbd>⌘ K</kbd></div>
           <div className="topbar-actions">
             <button className="icon-button" aria-label="Notifications"><Bell size={18} /><span className="notification-dot" /></button>
-            <button className="secondary-button" onClick={() => setView("operations")}><RefreshCw size={16} />Sync now</button>
+            <button className="secondary-button" onClick={() => void refreshData()}><RefreshCw size={16} />Refresh</button>
             <button className="primary-button" onClick={() => setShowSubmit(true)}><Plus size={17} />New crawl</button>
           </div>
         </header>
 
-        {view === "overview" && <Overview onExplore={() => setView("explorer")} onDomain={setSelected} />}
+        {view === "overview" && <Overview domains={domains} stats={stats} loading={loading} onExplore={() => setView("explorer")} onDomain={setSelected} />}
         {view === "explorer" && <Explorer filtered={filtered} query={query} setQuery={setQuery} techFilter={techFilter} setTechFilter={setTechFilter} onDomain={setSelected} />}
-        {view === "operations" && <Operations />}
+        {view === "operations" && <Operations domains={domains} stats={stats} />}
       </main>
 
-      {selected && <DomainDrawer domain={selected} onClose={() => setSelected(null)} />}
-      {showSubmit && <SubmitModal onClose={() => setShowSubmit(false)} onSubmit={submitJob} />}
+      {selected && <DomainDrawer domain={selected} onClose={() => setSelected(null)} onRecrawl={async () => { await submitJob([selected.name]); setSelected(null); }} />}
+      {showSubmit && <SubmitModal busy={crawling} onClose={() => !crawling && setShowSubmit(false)} onSubmit={submitJob} />}
       {toast && <div className="toast"><span><Check size={15} /></span>{toast}</div>}
       {mobileNav && <div className="mobile-overlay" onClick={() => setMobileNav(false)} />}
     </div>
   );
 }
 
-function Overview({ onExplore, onDomain }: { onExplore: () => void; onDomain: (d: Domain) => void }) {
+function Overview({ domains, stats, loading, onExplore, onDomain }: { domains: Domain[]; stats: Stats; loading: boolean; onExplore: () => void; onDomain: (d: Domain) => void }) {
+  const successRate = stats.attempts ? (stats.successful / stats.attempts * 100).toFixed(1) : "0.0";
+  const successHeight = stats.attempts ? Math.max(4, stats.successful / stats.attempts * 100) : 0;
+  const failureHeight = stats.attempts ? Math.max(4, stats.failed / stats.attempts * 100) : 0;
+  const recentChanges = domains.filter(domain => domain.change && domain.change !== "Baseline crawl").slice(0, 5);
+  const errors = Object.entries(domains.reduce<Record<string, number>>((acc, domain) => { if (domain.errorType) acc[domain.errorType] = (acc[domain.errorType] ?? 0) + 1; return acc; }, {}));
   return (
     <div className="page-content">
       <section className="page-heading">
@@ -189,37 +218,37 @@ function Overview({ onExplore, onDomain }: { onExplore: () => void; onDomain: (d
       </section>
 
       <section className="metrics-grid">
-        <Metric label="Domains crawled" value="128,492" change="12.8%" />
-        <Metric label="Success rate" value="96.7%" change="1.4%" />
-        <Metric label="Requests / sec" value="52.8" change="8.2%" />
-        <Metric label="Queue depth" value="2,841" change="18.6%" direction="down" accent="#b45309" />
+        <Metric label="Domains crawled" value={loading ? "—" : String(stats.domains)} change="persisted" />
+        <Metric label="Success rate" value={`${successRate}%`} change={`${stats.successful} successful`} />
+        <Metric label="Avg. latency" value={`${stats.averageLatencyMs}ms`} change={`${stats.attempts} attempts`} />
+        <Metric label="Detections" value={String(stats.detections)} change="current signals" accent="#147458" />
       </section>
 
       <section className="overview-grid">
         <div className="panel throughput-panel">
-          <div className="panel-header"><div><h2>Crawl throughput</h2><p>Requests completed per minute</p></div><div className="legend"><span><i className="mint" />Successful</span><span><i className="coral" />Failed</span></div></div>
+          <div className="panel-header"><div><h2>Persisted crawl outcomes</h2><p>All attempts in the live dataset</p></div><div className="legend"><span><i className="mint" />Successful</span><span><i className="coral" />Failed</span></div></div>
           <div className="chart-wrap">
-            <div className="y-axis"><span>4K</span><span>3K</span><span>2K</span><span>1K</span><span>0</span></div>
+            <div className="y-axis"><span>{stats.attempts}</span><span /><span /><span /><span>0</span></div>
             <div className="chart-area">
               <div className="grid-lines"><i /><i /><i /><i /><i /></div>
               <div className="bar-chart">
-                {[62,68,54,73,78,70,84,76,91,87,94,80,89,96,82,92,100,88,95,90,98,86,93,89].map((height, i) => <div className="bar-group" key={i}><span className="bar-success" style={{ height: `${height}%` }} /><span className="bar-fail" style={{ height: `${Math.max(4, 16 - height / 10)}%` }} /></div>)}
+                <div className="bar-group" style={{ maxWidth: 90 }}><span className="bar-success" style={{ height: `${successHeight}%` }} /><span className="bar-fail" style={{ height: `${failureHeight}%` }} /></div>
               </div>
-              <div className="chart-tooltip"><strong>3,284</strong><span>10:00</span></div>
+              <div className="chart-tooltip"><strong>{stats.successful} / {stats.attempts}</strong><span>successful attempts</span></div>
             </div>
           </div>
-          <div className="x-axis"><span>00:00</span><span>04:00</span><span>08:00</span><span>12:00</span><span>16:00</span><span>20:00</span><span>Now</span></div>
+          <div className="x-axis"><span>First crawl</span><span>Durable history grows with each recrawl</span><span>Latest</span></div>
         </div>
 
         <div className="panel pipeline-panel">
           <div className="panel-header"><div><h2>Pipeline health</h2><p>Current stage utilization</p></div><button className="icon-button"><MoreHorizontal size={18} /></button></div>
           <div className="pipeline-list">
             {[
-              ["Scheduler", "14 active jobs", 78, "#111111"],
-              ["Crawler", "6 workers · 52.8 r/s", 64, "#18a77d"],
-              ["Parser", "1,204 pages pending", 46, "#3478f6"],
-              ["Detector", "25 rules · 99.9% healthy", 88, "#9b6bf2"],
-              ["ETL", "682 rows/s", 57, "#e2a735"],
+              ["Submission", `${stats.attempts} persisted attempts`, stats.attempts ? 100 : 0, "#111111"],
+              ["Crawler", `${stats.successful} successful fetches`, Number(successRate), "#18a77d"],
+              ["Snapshots", `${stats.successful} bounded excerpts`, stats.successful ? 100 : 0, "#3478f6"],
+              ["Detector", `${stats.detections} explainable signals`, stats.detections ? 100 : 0, "#9b6bf2"],
+              ["Changes", "Compared on every recrawl", stats.attempts > stats.domains ? 100 : 0, "#e2a735"],
             ].map(([name, detail, value, color]) => <div className="pipeline-row" key={String(name)}><div className="pipeline-icon" style={{ background: `${color}16`, color: String(color) }}>{name === "Scheduler" ? <Clock3 size={17} /> : name === "Crawler" ? <Globe2 size={17} /> : name === "Parser" ? <FileSearch size={17} /> : name === "Detector" ? <Sparkles size={17} /> : <Database size={17} />}</div><div className="pipeline-info"><div><strong>{name}</strong><span>{detail}</span></div><div className="progress"><i style={{ width: `${value}%`, background: String(color) }} /></div></div><span className="percent">{value}%</span></div>)}
           </div>
         </div>
@@ -229,13 +258,14 @@ function Overview({ onExplore, onDomain }: { onExplore: () => void; onDomain: (d
         <div className="panel changes-panel">
           <div className="panel-header"><div><h2>Recent intelligence changes</h2><p>High-confidence changes detected across the web</p></div><button className="text-button" onClick={onExplore}>View explorer <ChevronRight size={15} /></button></div>
           <div className="change-list">
-            {changes.map((item) => <button className="change-row" key={`${item.domain}${item.event}`} onClick={() => onDomain(domains.find(d => d.name === item.domain) || domains[0])}><span className={`change-icon ${item.tone}`}>{item.tone === "mint" ? <Plus size={15} /> : item.tone === "coral" ? <X size={15} /> : <RefreshCw size={14} />}</span><div className="change-copy"><div><strong>{item.domain}</strong><span>{item.event}</span></div><small>{item.detail}</small></div><TechChip name={item.tech} compact /><time>{item.time}</time><ChevronRight size={16} /></button>)}
+            {recentChanges.map((domain) => <button className="change-row" key={domain.id} onClick={() => onDomain(domain)}><span className={`change-icon ${domain.tone === "added" ? "mint" : domain.tone === "removed" ? "coral" : "amber"}`}>{domain.tone === "added" ? <Plus size={15} /> : domain.tone === "removed" ? <X size={15} /> : <RefreshCw size={14} />}</span><div className="change-copy"><div><strong>{domain.name}</strong><span>{domain.change}</span></div><small>Confirmed from persisted crawl evidence</small></div>{domain.technologies[0] && <TechChip name={domain.technologies[0]} compact />}<time>{domain.lastCrawl}</time><ChevronRight size={16} /></button>)}
+            {!recentChanges.length && <div className="empty-state"><History size={26} /><h3>No changes yet</h3><p>Recrawl a domain after its technology stack changes to create a real event.</p></div>}
           </div>
         </div>
 
         <div className="panel errors-panel">
-          <div className="panel-header"><div><h2>Failure distribution</h2><p>Last 24 hours · 4,241 failures</p></div><button className="icon-button"><MoreHorizontal size={18} /></button></div>
-          <div className="donut-row"><div className="donut"><div><strong>3.3%</strong><span>error rate</span></div></div><div className="error-legend">{[["HTTP 4XX", "1,486", "#ef795f"], ["Read timeout", "1,028", "#e7aa35"], ["DNS error", "824", "#7c82ee"], ["HTTP 5XX", "592", "#55a8d8"], ["Other", "311", "#aeb5bd"]].map(([name, value, color]) => <div key={name}><span><i style={{ background: color }} />{name}</span><strong>{value}</strong></div>)}</div></div>
+          <div className="panel-header"><div><h2>Failure distribution</h2><p>Real classified crawl failures</p></div><button className="icon-button"><MoreHorizontal size={18} /></button></div>
+          <div className="donut-row"><div className="donut" style={{ background: `conic-gradient(#ef795f 0 ${stats.attempts ? stats.failed / stats.attempts * 100 : 0}%, #dce7e1 0)` }}><div><strong>{stats.failed}</strong><span>failures</span></div></div><div className="error-legend">{errors.map(([name, value], index) => <div key={name}><span><i style={{ background: ["#ef795f", "#e7aa35", "#7c82ee", "#55a8d8"][index % 4] }} />{name}</span><strong>{value}</strong></div>)}{!errors.length && <div><span><i style={{ background: "#45b890" }} />No failures recorded</span><strong>0</strong></div>}</div></div>
           <button className="full-button" onClick={onExplore}>Inspect failed crawls <ArrowUpRight size={15} /></button>
         </div>
       </section>
@@ -246,47 +276,62 @@ function Overview({ onExplore, onDomain }: { onExplore: () => void; onDomain: (d
 function Explorer({ filtered, query, setQuery, techFilter, setTechFilter, onDomain }: { filtered: Domain[]; query: string; setQuery: (s: string) => void; techFilter: string; setTechFilter: (s: string) => void; onDomain: (d: Domain) => void }) {
   return (
     <div className="page-content">
-      <section className="page-heading"><div><p className="eyebrow">Searchable intelligence</p><h1>Domain explorer</h1><p>Filter 2.4M normalized company profiles by stack, crawl state, and recent changes.</p></div><button className="secondary-button"><Upload size={16} />Export results</button></section>
+      <section className="page-heading"><div><p className="eyebrow">Searchable intelligence</p><h1>Domain explorer</h1><p>Filter your persisted crawl dataset by stack, response state, and detected changes.</p></div><button className="secondary-button" onClick={() => downloadResults(filtered)}><Upload size={16} />Export results</button></section>
       <section className="query-builder">
         <div className="query-search"><Search size={17} /><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search hostname or company title" /></div>
         <select aria-label="Technology filter" value={techFilter} onChange={(e) => setTechFilter(e.target.value)}><option>All technologies</option><option>Next.js</option><option>React</option><option>Cloudflare</option><option>Stripe</option><option>HubSpot</option></select>
         <button><Filter size={16} />More filters<span>3</span></button>
-        <div className="saved-query"><Zap size={15} />Recently added Stripe + Next.js</div>
+        <div className="saved-query"><Zap size={15} />Live database query</div>
       </section>
-      <div className="results-summary"><strong>{filtered.length.toLocaleString()} visible results</strong><span>Updated 28 seconds ago</span><div><button className="active">Table</button><button>Signals</button></div></div>
+      <div className="results-summary"><strong>{filtered.length.toLocaleString()} persisted results</strong><span>Loaded from the live database</span><div><button className="active">Table</button><button>Signals</button></div></div>
       <section className="data-table panel">
         <div className="table-head"><span>Domain</span><span>Technology stack</span><span>Last crawl</span><span>Response</span><span>Latest change</span><span /></div>
         {filtered.map((domain) => <button className="table-row" key={domain.name} onClick={() => onDomain(domain)}><span className="domain-cell"><i>{domain.name.slice(0, 2).toUpperCase()}</i><span><strong>{domain.name}</strong><small>{domain.title}</small></span></span><span className="stack-cell">{domain.technologies.slice(0, 3).map(t => <TechChip key={t} name={t} compact />)}{domain.technologies.length > 3 && <em>+{domain.technologies.length - 3}</em>}</span><span className="crawl-cell"><strong>{domain.lastCrawl}</strong><small>{domain.latency} ms</small></span><span><b className={`status-badge ${domain.status === 200 ? "success" : "warning"}`}>{domain.status}</b></span><span><b className={`change-badge ${domain.tone}`}>{domain.change}</b></span><span><ChevronRight size={16} /></span></button>)}
         {filtered.length === 0 && <div className="empty-state"><Search size={28} /><h3>No matching domains</h3><p>Try removing a technology filter or broadening your search.</p></div>}
       </section>
-      <div className="pagination"><span>Showing 1–{filtered.length} of 2,419,802</span><div><button disabled>Previous</button><button className="active">1</button><button>2</button><button>3</button><button>Next</button></div></div>
+      <div className="pagination"><span>Showing all {filtered.length} stored domains</span><div><button disabled>Previous</button><button className="active">1</button><button disabled>Next</button></div></div>
     </div>
   );
 }
 
-function Operations() {
+function downloadResults(rows: Domain[]) {
+  const payload = rows.map(({ name, title, status, latency, technologies, change }) => ({ name, title, status, latency, technologies, change }));
+  const url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "signalcrawler-results.json";
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+function Operations({ domains, stats }: { domains: Domain[]; stats: Stats }) {
+  const failures = domains.filter(domain => domain.errorType);
   return (
     <div className="page-content">
-      <section className="page-heading"><div><p className="eyebrow">Distributed runtime</p><h1>Operations</h1><p>Worker health, active jobs, retry pressure, and classified failure telemetry.</p></div><div className="ops-state"><span />Operational · 5/5 workers healthy</div></section>
-      <section className="ops-metrics"><Metric label="Active jobs" value="14" change="3 new" /><Metric label="Healthy workers" value="5 / 5" change="100%" /><Metric label="Retry queue" value="328" change="9.4%" direction="down" /><Metric label="Dead letter" value="17" change="4 items" direction="down" /></section>
+      <section className="page-heading"><div><p className="eyebrow">Hosted runtime</p><h1>Operations</h1><p>Durable attempts, classified failures, and on-demand crawl execution.</p></div><div className="ops-state"><span />Live · database connected</div></section>
+      <section className="ops-metrics"><Metric label="Persisted attempts" value={String(stats.attempts)} change="all time" /><Metric label="Successful" value={String(stats.successful)} change="completed" /><Metric label="Failed" value={String(stats.failed)} change="classified" direction={stats.failed ? "down" : "up"} /><Metric label="Average latency" value={`${stats.averageLatencyMs}ms`} change="observed" /></section>
       <section className="panel worker-panel">
-        <div className="panel-header"><div><h2>Worker fleet</h2><p>Heartbeat and resource telemetry from all active processes</p></div><button className="secondary-button"><RefreshCw size={15} />Refresh</button></div>
-        <div className="worker-head"><span>Worker</span><span>Zone</span><span>State</span><span>Throughput</span><span>Memory</span><span>Heartbeat</span></div>
-        {workers.map(worker => <div className="worker-row" key={worker.id}><span><i className="worker-status" /><strong>{worker.id}</strong></span><span>{worker.zone}</span><span><b>{worker.state}</b></span><span>{worker.throughput}</span><span><div className="memory-bar"><i style={{ width: `${worker.memory}%` }} /></div>{worker.memory}%</span><span>{worker.heartbeat}</span></div>)}
+        <div className="panel-header"><div><h2>Execution model</h2><p>The hosted MVP runs bounded crawl jobs on demand</p></div><span className="status-badge success">Operational</span></div>
+        <div className="worker-head"><span>Component</span><span>Runtime</span><span>State</span><span>Limit</span><span>Storage</span><span>Health</span></div>
+        <div className="worker-row"><span><i className="worker-status" /><strong>crawler-api</strong></span><span>Edge</span><span><b>On demand</b></span><span>20 domains/job</span><span>Durable DB</span><span>Healthy</span></div>
+        <div className="worker-row"><span><i className="worker-status" /><strong>detector-etl</strong></span><span>Edge</span><span><b>Inline</b></span><span>16 rules</span><span>Evidence rows</span><span>Healthy</span></div>
       </section>
       <section className="operations-grid">
-        <div className="panel jobs-panel"><div className="panel-header"><div><h2>Active crawl jobs</h2><p>Priority queue ordered by scheduler score</p></div><button className="text-button">View all <ChevronRight size={15} /></button></div>{[["job_9fa2", "SaaS watchlist", "8,492 / 12,000", 71], ["job_4cb7", "Fintech weekly", "3,109 / 8,500", 37], ["job_2ad1", "Commerce discovery", "14,208 / 20,000", 71], ["job_7ee3", "Recrawl: high value", "2,884 / 4,200", 69]].map(([id, name, progress, value]) => <div className="job-row" key={String(id)}><span className="job-play"><Play size={13} /></span><div><strong>{name}</strong><small>{id}</small></div><span>{progress}</span><div className="job-progress"><i style={{ width: `${value}%` }} /></div><b>{value}%</b></div>)}</div>
-        <div className="panel retry-panel"><div className="panel-header"><div><h2>Retry policy activity</h2><p>Classified decisions in the last hour</p></div></div>{[["READ_TIMEOUT", 128, true], ["HTTP_5XX", 94, true], ["DNS_ERROR", 61, true], ["HTTP_4XX", 32, false], ["ROBOTS_DISALLOWED", 13, false]].map(([error, count, retry]) => <div className="retry-row" key={String(error)}><span className={retry ? "retry" : "halt"}>{retry ? <RefreshCw size={14} /> : <ShieldCheck size={14} />}</span><div><strong>{error}</strong><small>{retry ? "Exponential backoff" : "Terminal · no retry"}</small></div><b>{count}</b></div>)}</div>
+        <div className="panel jobs-panel"><div className="panel-header"><div><h2>Recent crawl attempts</h2><p>Latest real outcomes from stored domain history</p></div></div>{domains.flatMap(domain => domain.history.slice(0, 2).map(attempt => ({ ...attempt, domain: domain.name }))).sort((a, b) => b.finishedAt.localeCompare(a.finishedAt)).slice(0, 8).map(attempt => <div className="job-row" key={attempt.id}><span className="job-play"><Play size={13} /></span><div><strong>{attempt.domain}</strong><small>{attempt.status} · {attempt.errorType ?? `HTTP ${attempt.httpStatus}`}</small></div><span>{attempt.durationMs} ms</span><div className="job-progress"><i style={{ width: attempt.status === "succeeded" ? "100%" : "25%" }} /></div><b>{attempt.status === "succeeded" ? "OK" : "FAIL"}</b></div>)}{!stats.attempts && <div className="empty-state"><Activity size={26} /><h3>No attempts yet</h3><p>Submit the first crawl job to populate operations data.</p></div>}</div>
+        <div className="panel retry-panel"><div className="panel-header"><div><h2>Classified failures</h2><p>Terminal results from real requests</p></div></div>{failures.map(domain => <div className="retry-row" key={domain.id}><span className="halt"><ShieldCheck size={14} /></span><div><strong>{domain.errorType}</strong><small>{domain.name} · {domain.lastCrawl}</small></div><b>1</b></div>)}{!failures.length && <div className="empty-state"><ShieldCheck size={26} /><h3>No failures</h3><p>Failures will appear here with their retry classification.</p></div>}</div>
       </section>
     </div>
   );
 }
 
-function DomainDrawer({ domain, onClose }: { domain: Domain; onClose: () => void }) {
-  return <div className="drawer-wrap"><div className="drawer-overlay" onClick={onClose} /><aside className="drawer"><div className="drawer-top"><div className="drawer-domain"><span>{domain.name.slice(0, 2).toUpperCase()}</span><div><p>Company intelligence</p><h2>{domain.name}</h2></div></div><button className="icon-button" onClick={onClose} aria-label="Close domain detail"><X size={20} /></button></div><div className="drawer-actions"><button className="primary-button"><RefreshCw size={15} />Recrawl</button><button className="secondary-button"><ExternalLink size={15} />Visit site</button><button className="icon-button"><MoreHorizontal size={18} /></button></div><div className="drawer-summary"><div><span>Status</span><strong className="status-ok"><i />{domain.status} OK</strong></div><div><span>Last crawl</span><strong>{domain.lastCrawl}</strong></div><div><span>Latency</span><strong>{domain.latency} ms</strong></div><div><span>Confidence</span><strong>{domain.confidence}%</strong></div></div><section className="drawer-section"><div className="section-title"><h3>Current technology stack</h3><span>{domain.technologies.length} detected</span></div><div className="stack-cards">{domain.technologies.map((tech, index) => <div className="stack-card" key={tech}><div><span className="large-tech-dot" style={{ background: technologyColor[tech] || "#64748b" }} /><div><strong>{tech}</strong><small>First seen {index + 2} months ago</small></div></div><b>{Math.max(82, domain.confidence - index * 2)}%</b></div>)}</div></section><section className="drawer-section"><div className="section-title"><h3>Detection evidence</h3><span>Explainable signals</span></div><div className="evidence-list"><div><Check size={14} /><span><strong>Script source</strong><code>/_next/static/chunks/app.js</code></span><b>high</b></div><div><Check size={14} /><span><strong>HTML marker</strong><code>__NEXT_DATA__</code></span><b>high</b></div><div><Check size={14} /><span><strong>Response header</strong><code>cf-cache-status: HIT</code></span><b>medium</b></div></div></section><section className="drawer-section"><div className="section-title"><h3>Technology timeline</h3><span>Last 90 days</span></div><div className="timeline"><div><i className="added" /><time>Today</time><span><strong>{domain.change}</strong><small>Confirmed across the latest crawl snapshot</small></span></div><div><i /><time>Jun 28</time><span><strong>Metadata updated</strong><small>Title and description changed</small></span></div><div><i /><time>May 04</time><span><strong>Baseline snapshot</strong><small>{domain.technologies.length - 1} technologies detected</small></span></div></div></section></aside></div>;
+function DomainDrawer({ domain, onClose, onRecrawl }: { domain: Domain; onClose: () => void; onRecrawl: () => Promise<void> }) {
+  const signals = domain.detections.flatMap(detection => detection.evidence.map(item => ({ ...item, technology: detection.technology, confidence: detection.confidence })));
+  return <div className="drawer-wrap"><div className="drawer-overlay" onClick={onClose} /><aside className="drawer"><div className="drawer-top"><div className="drawer-domain"><span>{domain.name.slice(0, 2).toUpperCase()}</span><div><p>Live company intelligence</p><h2>{domain.name}</h2></div></div><button className="icon-button" onClick={onClose} aria-label="Close domain detail"><X size={20} /></button></div><div className="drawer-actions"><button className="primary-button" onClick={() => void onRecrawl()}><RefreshCw size={15} />Recrawl</button><button className="secondary-button" onClick={() => window.open(domain.url, "_blank", "noopener,noreferrer")}><ExternalLink size={15} />Visit site</button></div><div className="drawer-summary"><div><span>Status</span><strong className={domain.status >= 200 && domain.status < 400 ? "status-ok" : ""}><i />{domain.status || domain.errorType || "Unknown"}</strong></div><div><span>Last crawl</span><strong>{domain.lastCrawl}</strong></div><div><span>Latency</span><strong>{domain.latency} ms</strong></div><div><span>Confidence</span><strong>{domain.confidence}%</strong></div></div><section className="drawer-section"><div className="section-title"><h3>Current technology stack</h3><span>{domain.technologies.length} detected</span></div><div className="stack-cards">{domain.detections.map(detection => <div className="stack-card" key={detection.technology}><div><span className="large-tech-dot" style={{ background: technologyColor[detection.technology] || "#64748b" }} /><div><strong>{detection.technology}</strong><small>{detection.evidence.length} contributing signal{detection.evidence.length === 1 ? "" : "s"}</small></div></div><b>{Math.round(detection.confidence * 100)}%</b></div>)}{!domain.detections.length && <p className="no-signals">No supported technologies detected in the returned HTML.</p>}</div></section><section className="drawer-section"><div className="section-title"><h3>Detection evidence</h3><span>Persisted signals</span></div><div className="evidence-list">{signals.map(item => <div key={item.id}><Check size={14} /><span><strong>{item.technology} · {item.kind}</strong><code>{item.description}: {item.value}</code></span><b>{Math.round(item.confidence * 100)}%</b></div>)}{!signals.length && <div><CircleAlert size={14} /><span><strong>No evidence rows</strong><code>The crawl completed without a supported rule match.</code></span><b>—</b></div>}</div></section><section className="drawer-section"><div className="section-title"><h3>Crawl history</h3><span>{domain.history.length} persisted attempts</span></div><div className="timeline">{domain.history.map(attempt => <div key={attempt.id}><i className={attempt.status === "succeeded" ? "added" : ""} /><time>{relativeTime(attempt.finishedAt)}</time><span><strong>{attempt.status === "succeeded" ? `HTTP ${attempt.httpStatus}` : attempt.errorType}</strong><small>{attempt.durationMs} ms · persisted attempt</small></span></div>)}</div></section></aside></div>;
 }
 
-function SubmitModal({ onClose, onSubmit }: { onClose: () => void; onSubmit: () => void }) {
+function SubmitModal({ busy, onClose, onSubmit }: { busy: boolean; onClose: () => void; onSubmit: (domains: string[]) => Promise<void> }) {
   const [priority, setPriority] = useState("Normal");
-  return <div className="modal-wrap"><div className="modal-overlay" onClick={onClose} /><div className="modal"><div className="modal-header"><div><span><Bot size={20} /></span><div><h2>Submit crawl job</h2><p>Add one domain per line or upload a CSV.</p></div></div><button className="icon-button" onClick={onClose}><X size={19} /></button></div><label>Domains<textarea defaultValue={"stripe.com\nlinear.app\nattio.com\nraycast.com\nposthog.com\nnotion.so\nwebflow.com\nloom.com"} /></label><button className="upload-zone"><Upload size={19} /><span><strong>Upload domain list</strong><small>CSV or TXT · up to 100,000 domains</small></span></button><div className="modal-options"><label>Priority<select value={priority} onChange={e => setPriority(e.target.value)}><option>Low</option><option>Normal</option><option>High</option></select></label><label className="toggle-row"><span><strong>Respect robots.txt</strong><small>Required for production crawls</small></span><input type="checkbox" defaultChecked /></label></div><div className="callout"><CircleAlert size={17} /><span>Duplicate active domains will be skipped automatically. Retries use classified exponential backoff.</span></div><div className="modal-footer"><button className="secondary-button" onClick={onClose}>Cancel</button><button className="primary-button" onClick={onSubmit}><Play size={15} />Queue 8 domains</button></div></div></div>;
+  const [value, setValue] = useState("stripe.com\nlinear.app\nposthog.com");
+  const values = [...new Set(value.split(/[\n,]/).map(item => item.trim()).filter(Boolean))].slice(0, 20);
+  return <div className="modal-wrap"><div className="modal-overlay" onClick={onClose} /><div className="modal"><div className="modal-header"><div><span><Bot size={20} /></span><div><h2>Run a real crawl</h2><p>Fetched now, analyzed, and persisted to the live database.</p></div></div><button className="icon-button" onClick={onClose} disabled={busy}><X size={19} /></button></div><label>Domains<textarea value={value} onChange={event => setValue(event.target.value)} disabled={busy} /></label><div className="modal-options"><label>Priority<select value={priority} onChange={e => setPriority(e.target.value)} disabled={busy}><option>Normal</option></select></label><label className="toggle-row"><span><strong>Respect robots.txt</strong><small>Always enabled for hosted crawls</small></span><input type="checkbox" checked readOnly /></label></div><div className="callout"><CircleAlert size={17} /><span>Up to 20 public HTTP(S) domains per job. Each request has a 12-second timeout and 2 MB response limit.</span></div><div className="modal-footer"><button className="secondary-button" onClick={onClose} disabled={busy}>Cancel</button><button className="primary-button" onClick={() => void onSubmit(values)} disabled={busy || !values.length}>{busy ? <RefreshCw size={15} /> : <Play size={15} />}{busy ? "Crawling…" : `Crawl ${values.length} domain${values.length === 1 ? "" : "s"}`}</button></div></div></div>;
 }
