@@ -1,0 +1,114 @@
+# SignalCrawler
+
+SignalCrawler is a production-oriented web intelligence system: submit domains, crawl with bounded concurrency, retain raw snapshots, extract explainable technology signals, normalize them into PostgreSQL, and compare successive crawls to produce a searchable change feed.
+
+This repository contains a deployed dashboard, the first Python crawler and detector core, the FastAPI contract, a normalized PostgreSQL migration, local infrastructure, and focused tests. Dashboard numbers are seeded demonstration data. No throughput or scale claim in this repository should be read as a benchmark.
+
+## Architecture
+
+```text
+React dashboard -> FastAPI -> PostgreSQL (system of record)
+                           -> Redis (queue + in-flight dedupe)
+                                      |
+                               Crawl scheduler
+                                      |
+                          Async HTTP crawler workers
+                                      |
+                       Parser -> detector -> ETL -> changes
+                                      |
+                         compressed raw snapshot storage
+```
+
+The crawler starts with normal HTTP requests. Browser automation belongs behind a measured fallback policy for pages that produce insufficient HTML, not in the default path.
+
+## Data flow
+
+1. The API normalizes and deduplicates a submitted domain list.
+2. PostgreSQL creates an idempotent job before its ID is published to Redis.
+3. Workers claim domains, enforce global and per-domain concurrency, check `robots.txt`, and stream bounded HTML responses.
+4. Raw responses are compressed and retained so parsing rules can be replayed without recrawling.
+5. Rule-based detectors persist confidence and every contributing piece of evidence.
+6. ETL updates the current stack transactionally and compares it with the prior completed attempt.
+7. Changes become immutable events such as `technology_added`, `technology_removed`, or `hosting_changed`.
+
+## Engineering decisions
+
+**PostgreSQL is the system of record.** The product needs relational filtering, historical change tracking, transactional updates, and explainable evidence. Redis holds only reconstructable queue state, leases, and fast in-flight deduplication.
+
+**Raw and normalized data stay separate.** Detector rules will evolve. Keeping compressed snapshots makes rule replay, incident investigation, and backfills possible without repeatedly touching external sites.
+
+**Detection is evidence-first.** A boolean such as `nextjs=true` is not enough. Every result records the signal type, matched value, description, weight, and aggregate confidence.
+
+**Retries depend on error semantics.** Timeouts, DNS failures, 5xx responses, and transient database failures use capped exponential backoff with jitter. Robots exclusions, most 4xx responses, oversized bodies, and invalid content types are terminal. Parser failures retain the snapshot for diagnosis.
+
+**Queue publication follows the database commit.** This prevents a worker from receiving a job that does not exist and makes queue recovery possible from durable rows.
+
+## Database and indexes
+
+The initial schema is in `migrations/0001_initial.sql`. It covers domains, jobs, attempts, pages, snapshots, technologies, detections, evidence, changes, and worker heartbeats.
+
+- `idx_domains_next_crawl` is a partial index over active domains, ordered for the scheduler's due-work query.
+- `idx_detections_current_stack` supports technology filters without scanning historical detections.
+- `idx_attempts_failures` supports the operations dashboard and incident analysis while excluding successful attempts.
+- `idx_changes_domain_time` and `idx_changes_type_time` serve per-company timelines and global change feeds.
+- Idempotency and URL deduplication are enforced by uniqueness constraints, not only application checks.
+
+## Reliability model
+
+- Jobs carry a unique idempotency key.
+- Attempt uniqueness prevents the same retry number from being recorded twice.
+- Workers use leases and heartbeat rows; expired leases are reclaimable.
+- Graceful shutdown stops claims, finishes bounded in-flight work, then releases leases.
+- Responses are streamed and rejected after the configured byte limit.
+- Dead-letter entries preserve the final classified error and attempt history.
+- Structured logs should include `job_id`, `domain_id`, `attempt_id`, `worker_id`, `duration_ms`, and `error_type`.
+
+## Local setup
+
+Dashboard:
+
+```bash
+npm install
+npm run dev
+```
+
+API, PostgreSQL, and Redis:
+
+```bash
+docker compose up
+```
+
+The dashboard runs on `http://localhost:3000` and the API documentation on `http://localhost:8000/docs`.
+
+Run detector and normalization tests from `services/api` after installing the test extra:
+
+```bash
+python -m pip install -e '.[test]'
+pytest
+```
+
+## Current scope and known limitations
+
+The Python core implements bounded HTTP crawling, robots checks, URL normalization, response limits, error categories, evidence-based detection rules, and API validation. The hosted dashboard currently uses realistic seeded data; wiring it to the API is the next integration milestone. Durable queue claims, snapshot object storage, DNS/hosting enrichment, migration tooling, and full end-to-end tests remain to be implemented.
+
+No Rust component is included yet. The correct next step is to profile representative crawl replays, establish a reproducible baseline, and move only a demonstrated bottleneck such as signal matching or HTML extraction. Benchmark numbers will be published only after the benchmark harness exists.
+
+## Follow-up note
+
+> Hi MixRank team,
+>
+> I applied for the generalist software engineer role about a month ago and wanted to share an additional work sample.
+>
+> I built SignalCrawler, a web intelligence system that uses asynchronous workers to crawl domains, detect technologies, process results through an ETL pipeline, and store historical changes in PostgreSQL. I also added retry classification, URL deduplication, detection evidence, worker health monitoring, and an operations dashboard.
+>
+> I built it because MixRank's work around web crawling, data infrastructure, and large-scale processing closely matches the kind of engineering I want to grow into.
+>
+> Project: [GitHub link]  
+> Demo: [Demo link]  
+> Architecture write-up: [Link]
+>
+> I would appreciate your consideration if the role is still open.
+>
+> Best,  
+> Abhishek Sharma
+
