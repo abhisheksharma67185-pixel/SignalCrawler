@@ -36,6 +36,10 @@ test("ships interactive intelligence and operations views", async () => {
   assert.match(page, /view === "attempts"/);
   assert.match(page, /fetch\("\/api\/attempts"/);
   assert.match(page, /Every persisted request outcome/);
+  assert.match(page, /view === "workers"/);
+  assert.match(page, /Live workload and health signals/);
+  assert.match(page, /crawler-api/);
+  assert.match(page, /detector-etl/);
   assert.match(page, /setShowSubmit\(true\)/);
   assert.match(page, /setSelected/);
   assert.match(layout, /SignalCrawler — Web Intelligence Operations/);

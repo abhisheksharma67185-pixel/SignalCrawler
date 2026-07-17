@@ -37,7 +37,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
-type View = "overview" | "explorer" | "technologies" | "changes" | "operations" | "attempts";
+type View = "overview" | "explorer" | "technologies" | "changes" | "operations" | "attempts" | "workers";
 
 type Domain = {
   id: string;
@@ -177,7 +177,7 @@ export default function Home() {
           <p className="nav-label second">System</p>
           <button className={view === "operations" ? "active" : ""} onClick={() => { setView("operations"); setMobileNav(false); }}><Activity size={18} />Operations</button>
           <button className={view === "attempts" ? "active" : ""} onClick={() => { setView("attempts"); setMobileNav(false); }}><Boxes size={18} />Crawl attempts<span className="nav-count">{stats.attempts}</span></button>
-          <button onClick={() => { setView("operations"); setMobileNav(false); }}><Server size={18} />Workers</button>
+          <button className={view === "workers" ? "active" : ""} onClick={() => { setView("workers"); setMobileNav(false); }}><Server size={18} />Workers</button>
         </nav>
         <div className="sidebar-bottom">
           <div className="system-status"><span /><div><strong>Live data connected</strong><small>{stats.attempts} persisted attempts</small></div></div>
@@ -202,6 +202,7 @@ export default function Home() {
         {view === "technologies" && <Technologies domains={domains} onSelect={(technology) => { setTechFilter(technology); setView("explorer"); }} onDomain={setSelected} />}
         {view === "changes" && <ChangeFeed changes={changeEvents} domains={domains} onDomain={setSelected} />}
         {view === "attempts" && <CrawlAttempts attempts={attempts} domains={domains} onDomain={setSelected} />}
+        {view === "workers" && <Workers attempts={attempts} domains={domains} stats={stats} onDomain={setSelected} />}
         {view === "operations" && <Operations domains={domains} stats={stats} />}
       </main>
 
@@ -415,6 +416,46 @@ function CrawlAttempts({ attempts, domains, onDomain }: { attempts: CrawlAttempt
         {!filteredAttempts.length && <div className="empty-state"><Boxes size={28} /><h3>No matching crawl attempts</h3><p>Change the filters or run a new crawl to create a persisted attempt.</p></div>}
       </section>
       <div className="technology-note"><Database size={15} /><span>Showing {filteredAttempts.length} of {attempts.length} latest persisted attempts. New crawls appear here after completion.</span></div>
+    </div>
+  );
+}
+
+function Workers({ attempts, domains, stats, onDomain }: { attempts: CrawlAttempt[]; domains: Domain[]; stats: Stats; onDomain: (domain: Domain) => void }) {
+  const latestAttempt = attempts[0];
+  const successRate = attempts.length ? Math.round(attempts.filter(attempt => attempt.status === "succeeded").length / attempts.length * 100) : 0;
+  const evidenceCount = domains.reduce((sum, domain) => sum + domain.detections.reduce((detectionSum, detection) => detectionSum + detection.evidence.length, 0), 0);
+  const recentAttempts = attempts.slice(0, 6);
+  const workers = [
+    { name: "crawler-api", icon: Globe2, role: "Fetch and classify public web responses", runs: stats.attempts, output: `${stats.successful} snapshots`, health: successRate, runtime: "Edge · on demand", limit: "20 domains / job" },
+    { name: "detector-etl", icon: Sparkles, role: "Extract explainable technology signals", runs: stats.successful, output: `${evidenceCount} evidence rows`, health: stats.successful ? 100 : 0, runtime: "Edge · inline", limit: "16 detection rules" },
+  ];
+
+  return (
+    <div className="page-content">
+      <section className="page-heading"><div><p className="eyebrow">Execution components</p><h1>Workers</h1><p>Live workload and health signals for the components that execute each crawl job.</p></div><div className="ops-state"><span />{latestAttempt ? `Last activity ${relativeTime(latestAttempt.finishedAt)}` : "Ready for first crawl"}</div></section>
+      <section className="worker-metrics">
+        <Metric label="Active components" value="2" change="deployed" />
+        <Metric label="Worker runs" value={String(stats.attempts + stats.successful)} change="observed" />
+        <Metric label="Crawler success" value={`${successRate}%`} change={`${stats.failed} failures`} direction={stats.failed ? "down" : "up"} />
+        <Metric label="Evidence emitted" value={String(evidenceCount)} change="persisted" accent="#147458" />
+      </section>
+      <section className="worker-card-grid">
+        {workers.map(worker => {
+          const Icon = worker.icon;
+          return <article className="panel worker-card" key={worker.name}><div className="worker-card-top"><span><Icon size={18} /></span><div><h2>{worker.name}</h2><p>{worker.role}</p></div><b><i />Operational</b></div><div className="worker-health"><div><span>Observed health</span><strong>{worker.health}%</strong></div><div className="worker-health-track"><i style={{ width: `${worker.health}%` }} /></div></div><dl><div><dt>Execution</dt><dd>{worker.runtime}</dd></div><div><dt>Runs</dt><dd>{worker.runs}</dd></div><div><dt>Output</dt><dd>{worker.output}</dd></div><div><dt>Bound</dt><dd>{worker.limit}</dd></div></dl></article>;
+        })}
+      </section>
+      <section className="panel worker-activity-panel">
+        <div className="panel-header"><div><h2>Recent worker activity</h2><p>Latest persisted handoffs from fetch to detection</p></div><span className="status-badge success">Live</span></div>
+        <div className="worker-activity-head"><span>Domain</span><span>Crawler</span><span>Detector input</span><span>Duration</span><span>Finished</span><span /></div>
+        {recentAttempts.map(attempt => {
+          const domain = domains.find(item => item.id === attempt.domainId);
+          const successful = attempt.status === "succeeded";
+          return <div className="worker-activity-row" key={attempt.id}><span className="worker-activity-domain"><strong>{attempt.domain}</strong><small>{attempt.jobId.slice(0, 8)}</small></span><span><b className={`attempt-status ${successful ? "success" : "failed"}`}>{successful ? <Check size={12} /> : <X size={12} />}{successful ? `HTTP ${attempt.httpStatus}` : "Failed"}</b></span><span className="worker-handoff"><i className={successful ? "complete" : "stopped"} />{successful ? "Snapshot analyzed" : attempt.errorType || "No snapshot"}</span><span>{attempt.durationMs} ms</span><time>{relativeTime(attempt.finishedAt)}</time><button className="icon-button" aria-label={`Open ${attempt.domain}`} disabled={!domain} onClick={() => domain && onDomain(domain)}><ChevronRight size={16} /></button></div>;
+        })}
+        {!recentAttempts.length && <div className="empty-state"><Server size={28} /><h3>No worker activity yet</h3><p>Run the first crawl to create a real execution trace.</p></div>}
+      </section>
+      <div className="technology-note"><Database size={15} /><span>Worker activity is calculated from persisted crawl attempts, snapshots, detections, and evidence records.</span></div>
     </div>
   );
 }
