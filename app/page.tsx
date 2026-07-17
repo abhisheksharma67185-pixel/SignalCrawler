@@ -32,12 +32,13 @@ import {
   ShieldCheck,
   Sparkles,
   Upload,
+  UserRound,
   X,
   Zap,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
-type View = "overview" | "explorer" | "technologies" | "changes" | "operations" | "attempts" | "workers";
+type View = "overview" | "explorer" | "technologies" | "changes" | "operations" | "attempts" | "workers" | "settings" | "profile";
 
 type Domain = {
   id: string;
@@ -62,6 +63,7 @@ type Domain = {
 type Stats = { domains: number; attempts: number; successful: number; failed: number; detections: number; averageLatencyMs: number };
 type ChangeEvent = { id: string; domainId: string; domain: string; eventType: string; technology: string | null; beforeValue: string | null; afterValue: string | null; detectedAt: string };
 type CrawlAttempt = { id: string; jobId: string; domainId: string; domain: string; title: string; status: string; httpStatus: number | null; durationMs: number; errorType: string | null; finalUrl: string | null; startedAt: string; finishedAt: string };
+type Preferences = { autoRefresh: boolean; compactRows: boolean; defaultView: Exclude<View, "settings" | "profile"> };
 
 const emptyStats: Stats = { domains: 0, attempts: 0, successful: 0, failed: 0, detections: 0, averageLatencyMs: 0 };
 
@@ -119,6 +121,8 @@ export default function Home() {
   const [crawling, setCrawling] = useState(false);
   const [changeEvents, setChangeEvents] = useState<ChangeEvent[]>([]);
   const [attempts, setAttempts] = useState<CrawlAttempt[]>([]);
+  const [preferences, setPreferences] = useState<Preferences>({ autoRefresh: false, compactRows: false, defaultView: "overview" });
+  const [profileName, setProfileName] = useState("Abhishek Sharma");
 
   async function refreshData() {
     try {
@@ -134,7 +138,43 @@ export default function Home() {
     } finally { setLoading(false); }
   }
 
-  useEffect(() => { void refreshData(); }, []);
+  useEffect(() => {
+    void refreshData();
+    try {
+      const savedPreferences = window.localStorage.getItem("signalcrawler-preferences");
+      const savedProfile = window.localStorage.getItem("signalcrawler-profile-name");
+      if (savedPreferences) {
+        const parsed = JSON.parse(savedPreferences) as Preferences;
+        setPreferences(parsed);
+        setView(parsed.defaultView);
+      }
+      if (savedProfile) setProfileName(savedProfile);
+    } catch { /* Ignore invalid browser-local preferences. */ }
+  }, []);
+
+  useEffect(() => {
+    if (!preferences.autoRefresh) return;
+    const interval = window.setInterval(() => void refreshData(), 30_000);
+    return () => window.clearInterval(interval);
+  }, [preferences.autoRefresh]);
+
+  function updatePreferences(next: Preferences) {
+    setPreferences(next);
+    window.localStorage.setItem("signalcrawler-preferences", JSON.stringify(next));
+    setToast("Dashboard settings updated");
+    window.setTimeout(() => setToast(""), 2500);
+  }
+
+  function updateProfileName(name: string) {
+    const cleanName = name.trim();
+    if (!cleanName) return;
+    setProfileName(cleanName);
+    window.localStorage.setItem("signalcrawler-profile-name", cleanName);
+    setToast("Profile updated");
+    window.setTimeout(() => setToast(""), 2500);
+  }
+
+  const profileInitials = profileName.split(/\s+/).map(part => part[0]).join("").slice(0, 2).toUpperCase();
 
   const filtered = useMemo(() => domains.filter((domain) => {
     const matchesQuery = domain.name.includes(query.toLowerCase()) || domain.title.toLowerCase().includes(query.toLowerCase());
@@ -161,7 +201,7 @@ export default function Home() {
   }
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${preferences.compactRows ? "compact-rows" : ""}`}>
       <aside className={`sidebar ${mobileNav ? "open" : ""}`}>
         <div className="brand" onClick={() => setView("overview")}>
           <span className="brand-mark"><Network size={19} /></span>
@@ -181,8 +221,8 @@ export default function Home() {
         </nav>
         <div className="sidebar-bottom">
           <div className="system-status"><span /><div><strong>Live data connected</strong><small>{stats.attempts} persisted attempts</small></div></div>
-          <button><Settings size={18} />Settings</button>
-          <div className="profile"><span>AS</span><div><strong>Abhishek Sharma</strong><small>Owner</small></div><ChevronRight size={16} /></div>
+          <button className={view === "settings" ? "active" : ""} onClick={() => { setView("settings"); setMobileNav(false); }}><Settings size={18} />Settings</button>
+          <button className={`profile profile-button ${view === "profile" ? "active" : ""}`} onClick={() => { setView("profile"); setMobileNav(false); }}><span>{profileInitials}</span><div><strong>{profileName}</strong><small>Owner</small></div><ChevronRight size={16} /></button>
         </div>
       </aside>
 
@@ -204,6 +244,8 @@ export default function Home() {
         {view === "attempts" && <CrawlAttempts attempts={attempts} domains={domains} onDomain={setSelected} />}
         {view === "workers" && <Workers attempts={attempts} domains={domains} stats={stats} onDomain={setSelected} />}
         {view === "operations" && <Operations domains={domains} stats={stats} />}
+        {view === "settings" && <SettingsView preferences={preferences} onChange={updatePreferences} />}
+        {view === "profile" && <ProfileView name={profileName} stats={stats} domains={domains} onSave={updateProfileName} />}
       </main>
 
       {selected && <DomainDrawer domain={selected} onClose={() => setSelected(null)} onRecrawl={async () => { await submitJob([selected.name]); setSelected(null); }} />}
@@ -475,6 +517,50 @@ function Operations({ domains, stats }: { domains: Domain[]; stats: Stats }) {
       <section className="operations-grid">
         <div className="panel jobs-panel"><div className="panel-header"><div><h2>Recent crawl attempts</h2><p>Latest real outcomes from stored domain history</p></div></div>{domains.flatMap(domain => domain.history.slice(0, 2).map(attempt => ({ ...attempt, domain: domain.name }))).sort((a, b) => b.finishedAt.localeCompare(a.finishedAt)).slice(0, 8).map(attempt => <div className="job-row" key={attempt.id}><span className="job-play"><Play size={13} /></span><div><strong>{attempt.domain}</strong><small>{attempt.status} · {attempt.errorType ?? `HTTP ${attempt.httpStatus}`}</small></div><span>{attempt.durationMs} ms</span><div className="job-progress"><i style={{ width: attempt.status === "succeeded" ? "100%" : "25%" }} /></div><b>{attempt.status === "succeeded" ? "OK" : "FAIL"}</b></div>)}{!stats.attempts && <div className="empty-state"><Activity size={26} /><h3>No attempts yet</h3><p>Submit the first crawl job to populate operations data.</p></div>}</div>
         <div className="panel retry-panel"><div className="panel-header"><div><h2>Classified failures</h2><p>Terminal results from real requests</p></div></div>{failures.map(domain => <div className="retry-row" key={domain.id}><span className="halt"><ShieldCheck size={14} /></span><div><strong>{domain.errorType}</strong><small>{domain.name} · {domain.lastCrawl}</small></div><b>1</b></div>)}{!failures.length && <div className="empty-state"><ShieldCheck size={26} /><h3>No failures</h3><p>Failures will appear here with their retry classification.</p></div>}</div>
+      </section>
+    </div>
+  );
+}
+
+function SettingsView({ preferences, onChange }: { preferences: Preferences; onChange: (next: Preferences) => void }) {
+  return (
+    <div className="page-content settings-page">
+      <section className="page-heading"><div><p className="eyebrow">Workspace preferences</p><h1>Settings</h1><p>Configure how this browser displays and refreshes your SignalCrawler workspace.</p></div><span className="settings-saved"><Check size={14} />Saved in this browser</span></section>
+      <section className="settings-layout">
+        <div className="panel settings-panel">
+          <div className="panel-header"><div><h2>Dashboard behavior</h2><p>These controls take effect immediately</p></div><Settings size={18} /></div>
+          <label className="setting-row"><span><strong>Automatic refresh</strong><small>Reload live domains, attempts, and events every 30 seconds.</small></span><input type="checkbox" checked={preferences.autoRefresh} onChange={event => onChange({ ...preferences, autoRefresh: event.target.checked })} /></label>
+          <label className="setting-row"><span><strong>Compact table rows</strong><small>Show more crawl and worker records on screen.</small></span><input type="checkbox" checked={preferences.compactRows} onChange={event => onChange({ ...preferences, compactRows: event.target.checked })} /></label>
+          <label className="setting-select"><span><strong>Default section</strong><small>Open this section when SignalCrawler loads.</small></span><select value={preferences.defaultView} onChange={event => onChange({ ...preferences, defaultView: event.target.value as Preferences["defaultView"] })}><option value="overview">Overview</option><option value="explorer">Domain explorer</option><option value="technologies">Technologies</option><option value="changes">Change feed</option><option value="operations">Operations</option><option value="attempts">Crawl attempts</option><option value="workers">Workers</option></select></label>
+        </div>
+        <aside className="panel runtime-settings">
+          <div className="panel-header"><div><h2>Crawler safeguards</h2><p>Production-enforced limits</p></div><ShieldCheck size={18} /></div>
+          <dl><div><dt>Robots policy</dt><dd>Always respected</dd></div><div><dt>Request timeout</dt><dd>12 seconds</dd></div><div><dt>Response limit</dt><dd>2 MB</dd></div><div><dt>Job size</dt><dd>20 domains</dd></div></dl>
+          <p><CircleAlert size={15} />Runtime safeguards are read-only because they protect the hosted crawler and target websites.</p>
+        </aside>
+      </section>
+    </div>
+  );
+}
+
+function ProfileView({ name, stats, domains, onSave }: { name: string; stats: Stats; domains: Domain[]; onSave: (name: string) => void }) {
+  const [draftName, setDraftName] = useState(name);
+  useEffect(() => setDraftName(name), [name]);
+  const initials = name.split(/\s+/).map(part => part[0]).join("").slice(0, 2).toUpperCase();
+  const evidenceCount = domains.reduce((sum, domain) => sum + domain.detections.reduce((inner, detection) => inner + detection.evidence.length, 0), 0);
+  return (
+    <div className="page-content profile-page">
+      <section className="page-heading"><div><p className="eyebrow">Workspace owner</p><h1>Profile</h1><p>Manage the identity shown inside this SignalCrawler workspace.</p></div><span className="owner-badge"><ShieldCheck size={14} />Owner access</span></section>
+      <section className="profile-layout">
+        <div className="panel profile-editor">
+          <div className="profile-hero"><span>{initials}</span><div><h2>{name}</h2><p>SignalCrawler workspace owner</p></div></div>
+          <form onSubmit={event => { event.preventDefault(); onSave(draftName); }}><label>Display name<input value={draftName} maxLength={60} onChange={event => setDraftName(event.target.value)} /></label><label>Workspace role<input value="Owner" readOnly /></label><div className="profile-form-footer"><small>Name changes are saved only for this workspace in your browser.</small><button className="primary-button" type="submit" disabled={!draftName.trim() || draftName.trim() === name}><Check size={15} />Save profile</button></div></form>
+        </div>
+        <aside className="panel profile-summary">
+          <div className="panel-header"><div><h2>Owned workspace</h2><p>Current persisted dataset</p></div><UserRound size={18} /></div>
+          <div className="profile-workspace"><span className="brand-mark"><Network size={18} /></span><div><strong>SignalCrawler</strong><small>Web intelligence operations</small></div></div>
+          <dl><div><dt>Domains</dt><dd>{stats.domains}</dd></div><div><dt>Crawl attempts</dt><dd>{stats.attempts}</dd></div><div><dt>Detections</dt><dd>{stats.detections}</dd></div><div><dt>Evidence rows</dt><dd>{evidenceCount}</dd></div></dl>
+        </aside>
       </section>
     </div>
   );
