@@ -37,7 +37,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
-type View = "overview" | "explorer" | "technologies" | "operations";
+type View = "overview" | "explorer" | "technologies" | "changes" | "operations";
 
 type Domain = {
   id: string;
@@ -60,6 +60,7 @@ type Domain = {
 };
 
 type Stats = { domains: number; attempts: number; successful: number; failed: number; detections: number; averageLatencyMs: number };
+type ChangeEvent = { id: string; domainId: string; domain: string; eventType: string; technology: string | null; beforeValue: string | null; afterValue: string | null; detectedAt: string };
 
 const emptyStats: Stats = { domains: 0, attempts: 0, successful: 0, failed: 0, detections: 0, averageLatencyMs: 0 };
 
@@ -115,14 +116,16 @@ export default function Home() {
   const [stats, setStats] = useState<Stats>(emptyStats);
   const [loading, setLoading] = useState(true);
   const [crawling, setCrawling] = useState(false);
+  const [changeEvents, setChangeEvents] = useState<ChangeEvent[]>([]);
 
   async function refreshData() {
     try {
-      const response = await fetch("/api/domains", { cache: "no-store" });
-      if (!response.ok) throw new Error("Could not load crawl data");
-      const payload = await response.json() as { domains: Domain[]; stats: Stats };
+      const [response, changesResponse] = await Promise.all([fetch("/api/domains", { cache: "no-store" }), fetch("/api/changes", { cache: "no-store" })]);
+      if (!response.ok || !changesResponse.ok) throw new Error("Could not load crawl data");
+      const [payload, changesPayload] = await Promise.all([response.json() as Promise<{ domains: Domain[]; stats: Stats }>, changesResponse.json() as Promise<{ changes: ChangeEvent[] }>]);
       setDomains(payload.domains.map(domain => ({ ...domain, status: domain.errorType ? 0 : domain.status, lastCrawl: relativeTime(domain.lastCrawledAt), country: "—" })));
       setStats(payload.stats);
+      setChangeEvents(changesPayload.changes);
     } catch (error) {
       setToast(error instanceof Error ? error.message : "Could not load crawl data");
     } finally { setLoading(false); }
@@ -167,7 +170,7 @@ export default function Home() {
           <button className={view === "overview" ? "active" : ""} onClick={() => { setView("overview"); setMobileNav(false); }}><Gauge size={18} />Overview</button>
           <button className={view === "explorer" ? "active" : ""} onClick={() => { setView("explorer"); setMobileNav(false); }}><Globe2 size={18} />Domain explorer</button>
           <button className={view === "technologies" ? "active" : ""} onClick={() => { setView("technologies"); setMobileNav(false); }}><Sparkles size={18} />Technologies<span className="nav-count">{stats.detections}</span></button>
-          <button onClick={() => { setView("overview"); setMobileNav(false); }}><History size={18} />Change feed<span className="live-dot" /></button>
+          <button className={view === "changes" ? "active" : ""} onClick={() => { setView("changes"); setMobileNav(false); }}><History size={18} />Change feed<span className="nav-count">{changeEvents.length}</span></button>
           <p className="nav-label second">System</p>
           <button className={view === "operations" ? "active" : ""} onClick={() => { setView("operations"); setMobileNav(false); }}><Activity size={18} />Operations</button>
           <button onClick={() => { setView("operations"); setMobileNav(false); }}><Boxes size={18} />Crawl attempts<span className="nav-count">{stats.attempts}</span></button>
@@ -194,6 +197,7 @@ export default function Home() {
         {view === "overview" && <Overview domains={domains} stats={stats} loading={loading} onExplore={() => setView("explorer")} onDomain={setSelected} />}
         {view === "explorer" && <Explorer filtered={filtered} domains={domains} query={query} setQuery={setQuery} techFilter={techFilter} setTechFilter={setTechFilter} onDomain={setSelected} />}
         {view === "technologies" && <Technologies domains={domains} onSelect={(technology) => { setTechFilter(technology); setView("explorer"); }} onDomain={setSelected} />}
+        {view === "changes" && <ChangeFeed changes={changeEvents} domains={domains} onDomain={setSelected} />}
         {view === "operations" && <Operations domains={domains} stats={stats} />}
       </main>
 
@@ -270,6 +274,44 @@ function Overview({ domains, stats, loading, onExplore, onDomain }: { domains: D
           <button className="full-button" onClick={onExplore}>Inspect failed crawls <ArrowUpRight size={15} /></button>
         </div>
       </section>
+    </div>
+  );
+}
+
+function ChangeFeed({ changes, domains, onDomain }: { changes: ChangeEvent[]; domains: Domain[]; onDomain: (domain: Domain) => void }) {
+  const [eventFilter, setEventFilter] = useState("all");
+  const filteredChanges = eventFilter === "all" ? changes : changes.filter(change => change.eventType === eventFilter);
+  const additions = changes.filter(change => change.eventType === "technology_added").length;
+  const removals = changes.filter(change => change.eventType === "technology_removed").length;
+  const metadata = changes.filter(change => change.eventType === "title_changed").length;
+  const eventTypes = [...new Set(changes.map(change => change.eventType))].sort();
+
+  function eventCopy(change: ChangeEvent) {
+    if (change.eventType === "technology_added") return { title: `${change.technology} added`, detail: `A new ${change.technology} signal appeared in the latest crawl.`, tone: "mint" };
+    if (change.eventType === "technology_removed") return { title: `${change.technology} removed`, detail: `No current ${change.technology} evidence remained after the latest crawl.`, tone: "coral" };
+    if (change.eventType === "title_changed") return { title: "Page title changed", detail: `${change.beforeValue || "(empty)"} → ${change.afterValue || "(empty)"}`, tone: "amber" };
+    return { title: "Baseline created", detail: change.afterValue || "Initial crawl snapshot persisted.", tone: "neutral" };
+  }
+
+  return (
+    <div className="page-content">
+      <section className="page-heading"><div><p className="eyebrow">Historical intelligence</p><h1>Change feed</h1><p>Immutable events derived by comparing persisted crawl results over time.</p></div><select className="change-filter" value={eventFilter} onChange={event => setEventFilter(event.target.value)} aria-label="Filter change events"><option value="all">All events</option>{eventTypes.map(type => <option key={type} value={type}>{type.replaceAll("_", " ")}</option>)}</select></section>
+      <section className="change-metrics">
+        <div><span className="mint"><Plus size={15} /></span><p>Added<strong>{additions}</strong></p></div>
+        <div><span className="coral"><X size={15} /></span><p>Removed<strong>{removals}</strong></p></div>
+        <div><span className="amber"><RefreshCw size={14} /></span><p>Metadata updates<strong>{metadata}</strong></p></div>
+        <div><span className="neutral"><History size={15} /></span><p>Total events<strong>{changes.length}</strong></p></div>
+      </section>
+      <section className="panel change-feed-panel">
+        <div className="change-feed-head"><span>Event</span><span>Domain</span><span>Evidence</span><span>Detected</span><span /></div>
+        {filteredChanges.map(change => {
+          const copy = eventCopy(change);
+          const domain = domains.find(item => item.id === change.domainId);
+          return <div className="change-feed-row" key={change.id}><span className="change-event"><i className={copy.tone}>{copy.tone === "mint" ? <Plus size={14} /> : copy.tone === "coral" ? <X size={14} /> : copy.tone === "amber" ? <RefreshCw size={13} /> : <History size={14} />}</i><span><strong>{copy.title}</strong><small>{change.eventType.replaceAll("_", " ")}</small></span></span><span className="change-domain"><strong>{change.domain}</strong><small>{domain?.title || "Persisted domain"}</small></span><span className="change-evidence">{change.technology && <TechChip name={change.technology} compact />}<small>{copy.detail}</small></span><time>{relativeTime(change.detectedAt)}</time><button className="icon-button" aria-label={`Open ${change.domain}`} disabled={!domain} onClick={() => domain && onDomain(domain)}><ChevronRight size={16} /></button></div>;
+        })}
+        {!filteredChanges.length && <div className="empty-state"><History size={28} /><h3>No matching change events</h3><p>Run a baseline crawl, then recrawl later to create real before-and-after events.</p></div>}
+      </section>
+      <div className="technology-note"><Database size={15} /><span>Events are generated from stored crawl comparisons and are never inferred from seeded dashboard data.</span></div>
     </div>
   );
 }
