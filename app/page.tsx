@@ -37,7 +37,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
-type View = "overview" | "explorer" | "technologies" | "changes" | "operations";
+type View = "overview" | "explorer" | "technologies" | "changes" | "operations" | "attempts";
 
 type Domain = {
   id: string;
@@ -61,6 +61,7 @@ type Domain = {
 
 type Stats = { domains: number; attempts: number; successful: number; failed: number; detections: number; averageLatencyMs: number };
 type ChangeEvent = { id: string; domainId: string; domain: string; eventType: string; technology: string | null; beforeValue: string | null; afterValue: string | null; detectedAt: string };
+type CrawlAttempt = { id: string; jobId: string; domainId: string; domain: string; title: string; status: string; httpStatus: number | null; durationMs: number; errorType: string | null; finalUrl: string | null; startedAt: string; finishedAt: string };
 
 const emptyStats: Stats = { domains: 0, attempts: 0, successful: 0, failed: 0, detections: 0, averageLatencyMs: 0 };
 
@@ -117,15 +118,17 @@ export default function Home() {
   const [loading, setLoading] = useState(true);
   const [crawling, setCrawling] = useState(false);
   const [changeEvents, setChangeEvents] = useState<ChangeEvent[]>([]);
+  const [attempts, setAttempts] = useState<CrawlAttempt[]>([]);
 
   async function refreshData() {
     try {
-      const [response, changesResponse] = await Promise.all([fetch("/api/domains", { cache: "no-store" }), fetch("/api/changes", { cache: "no-store" })]);
-      if (!response.ok || !changesResponse.ok) throw new Error("Could not load crawl data");
-      const [payload, changesPayload] = await Promise.all([response.json() as Promise<{ domains: Domain[]; stats: Stats }>, changesResponse.json() as Promise<{ changes: ChangeEvent[] }>]);
+      const [response, changesResponse, attemptsResponse] = await Promise.all([fetch("/api/domains", { cache: "no-store" }), fetch("/api/changes", { cache: "no-store" }), fetch("/api/attempts", { cache: "no-store" })]);
+      if (!response.ok || !changesResponse.ok || !attemptsResponse.ok) throw new Error("Could not load crawl data");
+      const [payload, changesPayload, attemptsPayload] = await Promise.all([response.json() as Promise<{ domains: Domain[]; stats: Stats }>, changesResponse.json() as Promise<{ changes: ChangeEvent[] }>, attemptsResponse.json() as Promise<{ attempts: CrawlAttempt[] }>]);
       setDomains(payload.domains.map(domain => ({ ...domain, status: domain.errorType ? 0 : domain.status, lastCrawl: relativeTime(domain.lastCrawledAt), country: "—" })));
       setStats(payload.stats);
       setChangeEvents(changesPayload.changes);
+      setAttempts(attemptsPayload.attempts);
     } catch (error) {
       setToast(error instanceof Error ? error.message : "Could not load crawl data");
     } finally { setLoading(false); }
@@ -173,7 +176,7 @@ export default function Home() {
           <button className={view === "changes" ? "active" : ""} onClick={() => { setView("changes"); setMobileNav(false); }}><History size={18} />Change feed<span className="nav-count">{changeEvents.length}</span></button>
           <p className="nav-label second">System</p>
           <button className={view === "operations" ? "active" : ""} onClick={() => { setView("operations"); setMobileNav(false); }}><Activity size={18} />Operations</button>
-          <button onClick={() => { setView("operations"); setMobileNav(false); }}><Boxes size={18} />Crawl attempts<span className="nav-count">{stats.attempts}</span></button>
+          <button className={view === "attempts" ? "active" : ""} onClick={() => { setView("attempts"); setMobileNav(false); }}><Boxes size={18} />Crawl attempts<span className="nav-count">{stats.attempts}</span></button>
           <button onClick={() => { setView("operations"); setMobileNav(false); }}><Server size={18} />Workers</button>
         </nav>
         <div className="sidebar-bottom">
@@ -198,6 +201,7 @@ export default function Home() {
         {view === "explorer" && <Explorer filtered={filtered} domains={domains} query={query} setQuery={setQuery} techFilter={techFilter} setTechFilter={setTechFilter} onDomain={setSelected} />}
         {view === "technologies" && <Technologies domains={domains} onSelect={(technology) => { setTechFilter(technology); setView("explorer"); }} onDomain={setSelected} />}
         {view === "changes" && <ChangeFeed changes={changeEvents} domains={domains} onDomain={setSelected} />}
+        {view === "attempts" && <CrawlAttempts attempts={attempts} domains={domains} onDomain={setSelected} />}
         {view === "operations" && <Operations domains={domains} stats={stats} />}
       </main>
 
@@ -381,6 +385,38 @@ function downloadResults(rows: Domain[]) {
   link.download = "signalcrawler-results.json";
   link.click();
   URL.revokeObjectURL(url);
+}
+
+function CrawlAttempts({ attempts, domains, onDomain }: { attempts: CrawlAttempt[]; domains: Domain[]; onDomain: (domain: Domain) => void }) {
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [errorFilter, setErrorFilter] = useState("all");
+  const errorTypes = [...new Set(attempts.map(attempt => attempt.errorType).filter((value): value is string => Boolean(value)))].sort();
+  const filteredAttempts = attempts.filter(attempt => (statusFilter === "all" || attempt.status === statusFilter) && (errorFilter === "all" || attempt.errorType === errorFilter));
+  const succeeded = attempts.filter(attempt => attempt.status === "succeeded").length;
+  const failed = attempts.length - succeeded;
+  const averageDuration = attempts.length ? Math.round(attempts.reduce((sum, attempt) => sum + attempt.durationMs, 0) / attempts.length) : 0;
+
+  return (
+    <div className="page-content">
+      <section className="page-heading"><div><p className="eyebrow">Execution history</p><h1>Crawl attempts</h1><p>Every persisted request outcome, response code, failure class, and measured duration.</p></div><div className="attempt-filters"><select value={statusFilter} onChange={event => setStatusFilter(event.target.value)} aria-label="Filter attempt status"><option value="all">All outcomes</option><option value="succeeded">Succeeded</option><option value="failed">Failed</option></select><select value={errorFilter} onChange={event => setErrorFilter(event.target.value)} aria-label="Filter attempt error"><option value="all">All error types</option>{errorTypes.map(type => <option key={type} value={type}>{type.replaceAll("_", " ")}</option>)}</select></div></section>
+      <section className="attempt-metrics">
+        <div><span className="neutral"><Boxes size={15} /></span><p>Total attempts<strong>{attempts.length}</strong></p></div>
+        <div><span className="mint"><Check size={15} /></span><p>Succeeded<strong>{succeeded}</strong></p></div>
+        <div><span className="coral"><X size={15} /></span><p>Failed<strong>{failed}</strong></p></div>
+        <div><span className="amber"><Clock3 size={15} /></span><p>Average duration<strong>{averageDuration} ms</strong></p></div>
+      </section>
+      <section className="panel attempts-panel">
+        <div className="attempts-head"><span>Domain</span><span>Outcome</span><span>HTTP / error</span><span>Duration</span><span>Job</span><span>Finished</span><span /></div>
+        {filteredAttempts.map(attempt => {
+          const domain = domains.find(item => item.id === attempt.domainId);
+          const successful = attempt.status === "succeeded";
+          return <div className="attempt-row" key={attempt.id}><span className="attempt-domain"><i>{attempt.domain.slice(0, 2).toUpperCase()}</i><span><strong>{attempt.domain}</strong><small>{attempt.title || attempt.finalUrl || "Persisted domain"}</small></span></span><span><b className={`attempt-status ${successful ? "success" : "failed"}`}>{successful ? <Check size={12} /> : <X size={12} />}{attempt.status}</b></span><span className="attempt-result"><strong>{successful ? `HTTP ${attempt.httpStatus ?? "—"}` : attempt.errorType || "UNKNOWN_ERROR"}</strong><small>{successful ? "Response stored" : "Terminal failure"}</small></span><span className="attempt-duration"><Clock3 size={13} />{attempt.durationMs} ms</span><code>{attempt.jobId.slice(0, 8)}</code><time title={new Date(attempt.finishedAt).toLocaleString()}>{relativeTime(attempt.finishedAt)}</time><button className="icon-button" aria-label={`Open ${attempt.domain}`} disabled={!domain} onClick={() => domain && onDomain(domain)}><ChevronRight size={16} /></button></div>;
+        })}
+        {!filteredAttempts.length && <div className="empty-state"><Boxes size={28} /><h3>No matching crawl attempts</h3><p>Change the filters or run a new crawl to create a persisted attempt.</p></div>}
+      </section>
+      <div className="technology-note"><Database size={15} /><span>Showing {filteredAttempts.length} of {attempts.length} latest persisted attempts. New crawls appear here after completion.</span></div>
+    </div>
+  );
 }
 
 function Operations({ domains, stats }: { domains: Domain[]; stats: Stats }) {
